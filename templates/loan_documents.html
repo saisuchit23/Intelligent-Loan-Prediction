@@ -1,0 +1,413 @@
+{% extends "base.html" %}
+{% block title %}{{ tr.doc_page_title }} — LoanSense AI{% endblock %}
+
+{% block content %}
+<div class="docs-page-container">
+
+  <!-- Breadcrumbs & Navigation Bar -->
+  <div class="docs-top-nav">
+    <a href="{{ url_for('index', lang=lang) }}" class="docs-back-btn">
+      <i class="fas fa-arrow-left"></i>
+      <span>{{ tr.back_to_app }}</span>
+    </a>
+    <div class="docs-top-actions">
+      <button type="button" class="btn-action-outline" data-action="print" title="{{ tr.btn_print_checklist }}">
+        <i class="fas fa-print"></i>
+        <span>{{ tr.btn_print_checklist }}</span>
+      </button>
+      <button type="button" class="btn-action-outline" id="copy-checklist-btn" title="{{ tr.btn_copy_list }}">
+        <i class="fas fa-copy"></i>
+        <span>{{ tr.btn_copy_list }}</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Hero Header -->
+  <header class="docs-header-hero">
+    <div class="hero-badge">
+      <i class="fas fa-file-shield"></i>
+      <span>{{ tr.docs_guide_nav }}</span>
+    </div>
+    <h1 class="docs-title">
+      {{ tr.doc_page_title }}
+    </h1>
+    <p class="docs-subtitle">
+      {{ tr.doc_page_subtitle }}
+    </p>
+  </header>
+
+  <!-- Verified Regulatory & Benchmark Citation Box -->
+  <div class="glass-card doc-benchmark-banner" style="margin-bottom: 1.5rem; padding: 1.25rem 1.5rem; border-left: 4px solid var(--accent-blue);">
+    <div style="display: flex; gap: 1rem; align-items: flex-start;">
+      <div style="width: 42px; height: 42px; border-radius: 10px; background: rgba(59, 130, 246, 0.15); color: var(--accent-blue); display: flex; align-items: center; justify-content: center; font-size: 1.25rem; flex-shrink: 0;">
+        <i class="fas fa-building-columns"></i>
+      </div>
+      <div style="flex: 1;">
+        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.4rem; align-items: center;">
+          <span style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; background: rgba(16, 185, 129, 0.15); color: var(--accent-green); padding: 0.2rem 0.6rem; border-radius: 9999px;">
+            <i class="fas fa-check-double"></i> Official Verified Standards
+          </span>
+          <span style="font-size: 0.75rem; color: var(--text-muted);">
+            <i class="fas fa-calendar-check"></i> Date Verified: <strong>{{ benchmark_date }}</strong>
+          </span>
+        </div>
+        <div style="font-size: 0.88rem; line-height: 1.45; color: var(--text-secondary);">
+          <strong>Benchmark Sources:</strong>
+          Reserve Bank of India (RBI) Master Directions on External Benchmark Based Lending Rates (EBLR) & Priority Sector Lending (PSL) ·
+          State Bank of India (SBI) Retail Lending Rate Schedules ·
+          TransUnion CIBIL Underwriting Norms.
+        </div>
+        <p style="font-size: 0.8rem; line-height: 1.4; color: var(--text-muted); margin-top: 0.4rem; margin-bottom: 0;">
+          <i class="fas fa-circle-info" style="color: var(--accent-blue);"></i>
+          <em>Statutory Notice:</em> Interest rates, CIBIL thresholds, turnaround times, and document requirements are indicative banking benchmarks. Actual terms, margins, and checklists vary across individual scheduled commercial banks, housing finance companies, NBFCs, and applicant risk classifications.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive 6-Product Loan Navigation Tabs -->
+  <nav class="loan-tabs-wrapper" aria-label="Loan Products Document Navigation">
+    <div class="loan-tabs-scroller" role="tablist">
+      {% for name, doc_data in loan_docs.items() %}
+      <button type="button" 
+              class="loan-tab-btn {% if name == selected_type %}active{% endif %}"
+              data-target="panel-{{ doc_data.id }}"
+              data-loan-name="{{ name }}"
+              role="tab"
+              aria-selected="{% if name == selected_type %}true{% else %}false{% endif %}"
+              id="tab-{{ doc_data.id }}">
+        <div class="tab-icon icon-{{ doc_data.badge_color }}">
+          <i class="fas {{ doc_data.icon }}"></i>
+        </div>
+        <div class="tab-text-wrap">
+          <span class="tab-title">{{ cat_display.get(name, name) }}</span>
+          <span class="tab-sub">{{ doc_data.interest_range }}</span>
+        </div>
+      </button>
+      {% endfor %}
+    </div>
+  </nav>
+
+  <!-- Panels for Each Loan Type -->
+  <div class="loan-panels-container">
+    {% for name, doc_data in loan_docs.items() %}
+    <section class="loan-doc-panel {% if name == selected_type %}active{% endif %}" 
+             id="panel-{{ doc_data.id }}" 
+             role="tabpanel"
+             aria-labelledby="tab-{{ doc_data.id }}">
+      
+      <!-- Loan Header Banner & Quick Specs Bento -->
+      <div class="glass-card doc-overview-card">
+        <div class="doc-overview-header">
+          <div class="overview-title-group">
+            <div class="overview-icon-badge icon-{{ doc_data.badge_color }}">
+              <i class="fas {{ doc_data.icon }}"></i>
+            </div>
+            <div>
+              <div class="overview-tag-row">
+                <span class="facility-badge {% if doc_data.secured %}secured{% else %}unsecured{% endif %}">
+                  <i class="fas {% if doc_data.secured %}fa-shield-halved{% else %}fa-unlock-keyhole{% endif %}"></i>
+                  {{ tr.secured_facility if doc_data.secured else tr.unsecured_facility }}
+                </span>
+                <span class="tat-badge">
+                  <i class="fas fa-clock"></i> {{ doc_data.processing_time }}
+                </span>
+              </div>
+              <h2 class="overview-loan-name">{{ cat_display.get(name, name) }}</h2>
+              <p class="overview-loan-tagline">{{ doc_data.tagline }}</p>
+            </div>
+          </div>
+          
+          <div class="overview-cta">
+            <a href="{{ url_for('index', lang=lang) }}#section-loan-type" class="btn-primary-glow btn-apply-cta" data-select-loan="{{ name }}">
+              <i class="fas fa-calculator"></i>
+              <span>{{ tr.btn_apply_loan }}</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Metric Specs Strip -->
+        <div class="doc-specs-grid">
+          <div class="doc-spec-item">
+            <div class="spec-label">{{ tr.interest_rate }}</div>
+            <div class="spec-val highlight-blue">{{ doc_data.interest_range }}</div>
+            <div class="spec-sub">Floating / Fixed</div>
+          </div>
+          <div class="doc-spec-item">
+            <div class="spec-label">{{ tr.loan_range }}</div>
+            <div class="spec-val">{{ doc_data.typical_amount }}</div>
+            <div class="spec-sub">Based on income appraisal</div>
+          </div>
+          <div class="doc-spec-item">
+            <div class="spec-label">{{ tr.max_tenure }}</div>
+            <div class="spec-val">{{ doc_data.typical_term }}</div>
+            <div class="spec-sub">Flexible EMI tenures</div>
+          </div>
+          <div class="doc-spec-item">
+            <div class="spec-label">{{ tr.min_cibil_req }}</div>
+            <div class="spec-val highlight-green">{{ doc_data.min_cibil }}+</div>
+            <div class="spec-sub">Recommended score</div>
+          </div>
+          <div class="doc-spec-item">
+            <div class="spec-label">Max Recommended DTI</div>
+            <div class="spec-val highlight-amber">{{ doc_data.max_dti }}</div>
+            <div class="spec-sub">Debt-to-Income / FOIR</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Checklist Section -->
+      <div class="checklist-section">
+        <div class="checklist-header-bar">
+          <div>
+            <h3 class="checklist-section-title">
+              <i class="fas fa-list-check"></i>
+              <span>{{ tr.doc_categories }}</span>
+            </h3>
+            <p class="checklist-section-hint">{{ tr.checklist_interactive_hint }}</p>
+          </div>
+          <div class="checklist-progress-pill">
+            <span class="checked-count" id="count-{{ doc_data.id }}">0</span> / <span class="total-count" id="total-{{ doc_data.id }}">0</span> Documents Ready
+          </div>
+        </div>
+
+        <!-- Category Groups -->
+        <div class="doc-categories-stack">
+          {% for cat in doc_data.categories %}
+          <div class="glass-card doc-category-card">
+            <div class="cat-card-header">
+              <div class="cat-icon-wrap">
+                <i class="fas {{ cat.icon }}"></i>
+              </div>
+              <div class="cat-text-wrap">
+                <h4 class="cat-name">{{ cat.category_name }}</h4>
+                <p class="cat-desc">{{ cat.category_desc }}</p>
+              </div>
+            </div>
+
+            <div class="doc-items-list">
+              {% for doc in cat.docs %}
+              <label class="doc-item-row" tabindex="0">
+                <div class="doc-checkbox-wrap">
+                  <input type="checkbox" class="doc-checkbox" data-panel="{{ doc_data.id }}">
+                  <span class="custom-checkbox"></span>
+                </div>
+                <div class="doc-item-body">
+                  <div class="doc-item-title-row">
+                    <span class="doc-name">{{ doc.name }}</span>
+                    <div class="doc-badges">
+                      <span class="status-tag {% if 'Mandatory' in doc.status %}status-mandatory{% else %}status-conditional{% endif %}">
+                        {{ doc.status }}
+                      </span>
+                      <span class="format-tag">
+                        <i class="fas fa-file-lines"></i> {{ doc.format }}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="doc-spec-text">{{ doc.spec }}</div>
+                </div>
+              </label>
+              {% endfor %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- Underwriting Tips & Process Timeline 2-Col Bento -->
+      <div class="doc-bottom-grid">
+        
+        <!-- Underwriting Tips Card -->
+        <div class="glass-card doc-tips-card">
+          <div class="card-header-custom">
+            <div class="header-icon-wrap" style="color:var(--accent-amber);background:rgba(245,158,11,0.12);">
+              <i class="fas fa-lightbulb"></i>
+            </div>
+            <div>
+              <span class="card-title">{{ tr.underwriting_tips_title }}</span>
+              <span class="card-subtitle-micro">Key insights to ensure first-time approval</span>
+            </div>
+          </div>
+          <div class="tips-body">
+            <ul class="tips-list">
+              {% for tip in doc_data.underwriting_tips %}
+              <li class="tip-item">
+                <i class="fas fa-circle-check tip-icon"></i>
+                <span>{{ tip }}</span>
+              </li>
+              {% endfor %}
+            </ul>
+          </div>
+        </div>
+
+        <!-- 4-Step Standard Approval Timeline -->
+        <div class="glass-card doc-timeline-card">
+          <div class="card-header-custom">
+            <div class="header-icon-wrap primary">
+              <i class="fas fa-route"></i>
+            </div>
+            <div>
+              <span class="card-title">{{ tr.process_timeline_title }}</span>
+              <span class="card-subtitle-micro">From document upload to bank fund disbursal</span>
+            </div>
+          </div>
+          <div class="timeline-body">
+            <div class="process-steps-track">
+              {% for p_step in doc_data.process_steps %}
+              <div class="process-step-node">
+                <div class="step-num-bubble">{{ p_step.step }}</div>
+                <div class="step-node-content">
+                  <div class="step-node-title">{{ p_step.title }}</div>
+                  <div class="step-node-desc">{{ p_step.desc }}</div>
+                </div>
+              </div>
+              {% endfor %}
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Action Footer Banner -->
+      <div class="doc-footer-cta-card glass-card">
+        <div class="doc-cta-left">
+          <h3>Ready to test your loan eligibility?</h3>
+          <p>Run our ML underwriting assessment for <strong>{{ cat_display.get(name, name) }}</strong> with real banking models in under 60 seconds.</p>
+        </div>
+        <div class="doc-cta-actions">
+          <button type="button" class="btn-action-outline" data-action="print">
+            <i class="fas fa-print"></i> {{ tr.btn_print_checklist }}
+          </button>
+          <a href="{{ url_for('index', lang=lang) }}#section-loan-type" class="btn-primary-glow btn-apply-cta" data-select-loan="{{ name }}">
+            <i class="fas fa-arrow-right"></i> {{ tr.btn_apply_loan }}
+          </a>
+        </div>
+      </div>
+
+    </section>
+    {% endfor %}
+  </div>
+
+</div>
+
+<!-- Interactive Tab & Checklist JavaScript Engine -->
+<script nonce="{{ csp_nonce }}">
+document.addEventListener('DOMContentLoaded', function () {
+  // 1. Tab Switching Engine
+  const tabs = document.querySelectorAll('.loan-tab-btn');
+  const panels = document.querySelectorAll('.loan-doc-panel');
+
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      const targetId = tab.getAttribute('data-target');
+      const loanName = tab.getAttribute('data-loan-name');
+
+      tabs.forEach(t => {
+        t.classList.remove('active');
+        t.setAttribute('aria-selected', 'false');
+      });
+      panels.forEach(p => p.classList.remove('active'));
+
+      tab.classList.add('active');
+      tab.setAttribute('aria-selected', 'true');
+
+      const targetPanel = document.getElementById(targetId);
+      if (targetPanel) {
+        targetPanel.classList.add('active');
+      }
+
+      // Update URL query parameter without page reload
+      const url = new URL(window.location);
+      url.searchParams.set('type', loanName);
+      window.history.replaceState({}, '', url);
+    });
+  });
+
+  // 2. Interactive Document Checklist Counter
+  panels.forEach(function (panel) {
+    const panelId = panel.id.replace('panel-', '');
+    const checkboxes = panel.querySelectorAll('.doc-checkbox');
+    const countEl = document.getElementById('count-' + panelId);
+    const totalEl = document.getElementById('total-' + panelId);
+
+    if (totalEl) totalEl.textContent = checkboxes.length;
+
+    function updateCount() {
+      let checked = 0;
+      checkboxes.forEach(cb => {
+        if (cb.checked) {
+          checked++;
+          cb.closest('.doc-item-row').classList.add('is-checked');
+        } else {
+          cb.closest('.doc-item-row').classList.remove('is-checked');
+        }
+      });
+      if (countEl) countEl.textContent = checked;
+    }
+
+    checkboxes.forEach(cb => cb.addEventListener('change', updateCount));
+    updateCount();
+  });
+
+  // 3. Copy Checklist to Clipboard Action
+  const copyBtn = document.getElementById('copy-checklist-btn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      const activePanel = document.querySelector('.loan-doc-panel.active');
+      if (!activePanel) return;
+
+      const loanTitle = activePanel.querySelector('.overview-loan-name')?.textContent.trim() || 'Loan Checklist';
+      let text = '📋 ' + loanTitle + ' — Required Documents Checklist\n';
+      text += '===================================================\n\n';
+
+      activePanel.querySelectorAll('.doc-category-card').forEach(cat => {
+        const catName = cat.querySelector('.cat-name')?.textContent.trim() || '';
+        text += '• ' + catName + ':\n';
+        cat.querySelectorAll('.doc-item-row').forEach(row => {
+          const docName = row.querySelector('.doc-name')?.textContent.trim() || '';
+          const status = row.querySelector('.status-tag')?.textContent.trim() || '';
+          const isChecked = row.querySelector('.doc-checkbox')?.checked ? '[X]' : '[ ]';
+          text += '  ' + isChecked + ' ' + docName + ' (' + status + ')\n';
+        });
+        text += '\n';
+      });
+
+      text += '\nGenerated via LoanSense AI Document Compliance Engine.';
+
+      navigator.clipboard.writeText(text).then(function () {
+        const origHtml = copyBtn.innerHTML;
+        copyBtn.innerHTML = '<i class="fas fa-check" style="color:var(--accent-green);"></i> Copied!';
+        setTimeout(() => copyBtn.innerHTML = origHtml, 2200);
+      }).catch(function () {
+        alert('Checklist copied to clipboard!');
+      });
+    });
+  }
+
+  // 4. Keyboard accessible rows
+  document.querySelectorAll('.doc-item-row').forEach(function (row) {
+    row.addEventListener('keydown', function (e) {
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        const cb = row.querySelector('.doc-checkbox');
+        if (cb) {
+          cb.checked = !cb.checked;
+          cb.dispatchEvent(new Event('change'));
+        }
+      }
+    });
+  });
+
+  // 5. Apply Loan Buttons: Save choice to localStorage so index.html pre-selects it
+  document.querySelectorAll('.btn-apply-cta').forEach(function (cta) {
+    cta.addEventListener('click', function () {
+      const loanName = cta.getAttribute('data-select-loan');
+      if (loanName) {
+        localStorage.setItem('loansense_preselect_loan', loanName);
+      }
+    });
+  });
+});
+</script>
+{% endblock %}
+

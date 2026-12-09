@@ -1,0 +1,742 @@
+{% extends "base.html" %}
+{% block title %}LoanSense AI — Intelligent Loan Underwriting Decision Support{% endblock %}
+
+{% block content %}
+
+<!-- Hero Section -->
+<section class="hero-section">
+  <div class="hero-content">
+    <div class="hero-badge">
+      <i class="fas fa-brain"></i>
+      <span>{{ tr.hero_badge }}</span>
+    </div>
+    <h1 class="hero-title">
+      {{ tr.hero_title_1 }}
+      <span class="gradient-text">{{ tr.hero_title_2 }}</span>
+    </h1>
+    <p class="hero-subtitle">
+      {{ tr.hero_subtitle }}
+    </p>
+  </div>
+</section>
+
+{% if not model_ready %}
+<div class="alert-card alert-danger">
+  <i class="fas fa-circle-exclamation"></i>
+  <div>
+    <strong>{{ tr.model_not_available }}</strong> {{ model_info }}
+    <br><small>{{ tr.run_train_msg | safe }}</small>
+  </div>
+</div>
+{% endif %}
+
+<div class="page-grid">
+  <!-- Left Column: Quick Examples & Model Specs -->
+  <aside class="sidebar">
+    
+    <!-- Quick Examples Card (Exactly 2 Strong, 2 Weak) -->
+    <div class="glass-card demo-card">
+      <div class="card-header-custom">
+        <div class="header-icon-wrap">
+          <i class="fas fa-flask-vial"></i>
+        </div>
+        <div class="header-text-wrap">
+          <span class="card-title">{{ tr.quick_examples }}</span>
+          <span class="card-subtitle-micro">2 Strong · 2 Weak Profiles</span>
+        </div>
+      </div>
+      <p class="demo-description">
+        {{ tr.demo_description }}
+      </p>
+
+      <div class="demo-scenarios" id="demo-scenarios-list">
+        {% set scenario_cards = [
+          {
+            'key': 'demo_strong_1',
+            'type': 'strong',
+            'label': 'Profile 1',
+            'desc': 'Salaried, good credit',
+            'badge': 'Eligible',
+            'badge_class': 'pill-green',
+            'icon': 'fas fa-circle-check',
+            'icon_class': 'demo-icon-green'
+          },
+          {
+            'key': 'demo_strong_2',
+            'type': 'strong',
+            'label': 'Profile 2',
+            'desc': 'High revenue, good credit',
+            'badge': 'Eligible',
+            'badge_class': 'pill-green',
+            'icon': 'fas fa-circle-check',
+            'icon_class': 'demo-icon-green'
+          },
+          {
+            'key': 'demo_weak_1',
+            'type': 'weak',
+            'label': 'Profile 3',
+            'desc': 'Self-employed, no credit',
+            'badge': 'Not Eligible',
+            'badge_class': 'pill-red',
+            'icon': 'fas fa-circle-xmark',
+            'icon_class': 'demo-icon-red'
+          },
+          {
+            'key': 'demo_weak_2',
+            'type': 'weak',
+            'label': 'Profile 4',
+            'desc': 'Over-leveraged, heavy EMIs',
+            'badge': 'Not Eligible',
+            'badge_class': 'pill-red',
+            'icon': 'fas fa-circle-xmark',
+            'icon_class': 'demo-icon-red'
+          }
+        ] %}
+
+        {% for item in scenario_cards %}
+        <button type="button" 
+                class="demo-btn demo-fill-btn {% if item.type == 'strong' %}demo-btn-strong{% else %}demo-btn-weak{% endif %}" 
+                data-demo="{{ item.key }}"
+                aria-label="Load {{ item.label }}">
+          <div class="demo-btn-icon {{ item.icon_class }}">
+            <i class="{{ item.icon }}"></i>
+          </div>
+          <div class="demo-btn-content">
+            <div class="demo-btn-header">
+              <span class="demo-btn-label">{{ item.label }}</span>
+              <span class="demo-pill {{ item.badge_class }}">{{ item.badge }}</span>
+            </div>
+            <span class="demo-btn-desc">{{ item.desc }}</span>
+          </div>
+          <div class="demo-arrow">
+            <i class="fas fa-arrow-right"></i>
+          </div>
+        </button>
+        {% endfor %}
+      </div>
+    </div>
+
+    <!-- Model Performance & Technical Architecture -->
+    <div class="glass-card model-info-card">
+      <div class="card-header-custom">
+        <div class="header-icon-wrap">
+          <i class="fas fa-chart-column"></i>
+        </div>
+        <div class="header-text-wrap">
+          <span class="card-title">{{ tr.model_performance }}</span>
+          <span class="card-subtitle-micro">5-Fold Stratified CV · Held-Out Test Set</span>
+        </div>
+      </div>
+      <div class="model-metrics">
+        {% set test_acc = (model_meta.test_metrics_raw.accuracy * 100)|round(1) if (model_meta and model_meta.test_metrics_raw) else 85.4 %}
+        {% set test_f1 = (model_meta.test_metrics_raw.f1_score * 100)|round(1) if (model_meta and model_meta.test_metrics_raw) else 90.3 %}
+        {% set test_roc = (model_meta.test_metrics_raw.roc_auc * 100)|round(1) if (model_meta and model_meta.test_metrics_raw and model_meta.test_metrics_raw.roc_auc) else 77.0 %}
+        {% set cv_f1 = (model_meta.cv_metrics_train.cv_f1_mean * 100)|round(1) if (model_meta and model_meta.cv_metrics_train) else 87.0 %}
+        {% set cv_acc = (model_meta.cv_metrics_train.cv_accuracy_oof * 100)|round(1) if (model_meta and model_meta.cv_metrics_train) else 79.8 %}
+
+        <div class="metric-row">
+          <span class="metric-name">{{ tr.algorithm }}</span>
+          <span class="metric-value metric-tag highlight">
+            <i class="fas fa-microchip"></i> {{ model_name }}
+          </span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-name">CV F1 (Train Folds)</span>
+          <div class="metric-bar-wrap">
+            <div class="metric-bar metric-bar-primary" style="width: {{ cv_f1 }}%"></div>
+            <span class="metric-num">{{ cv_f1 }}%</span>
+          </div>
+        </div>
+        <div class="metric-row">
+          <span class="metric-name">Test Accuracy (N=123)</span>
+          <div class="metric-bar-wrap">
+            <div class="metric-bar metric-bar-blue" style="width: {{ test_acc }}%"></div>
+            <span class="metric-num">{{ test_acc }}%</span>
+          </div>
+        </div>
+        <div class="metric-row">
+          <span class="metric-name">Test F1 Score</span>
+          <div class="metric-bar-wrap">
+            <div class="metric-bar metric-bar-teal" style="width: {{ test_f1 }}%"></div>
+            <span class="metric-num">{{ test_f1 }}%</span>
+          </div>
+        </div>
+        <div class="metric-row">
+          <span class="metric-name">Test ROC-AUC</span>
+          <div class="metric-bar-wrap">
+            <div class="metric-bar metric-bar-purple" style="width: {{ test_roc }}%"></div>
+            <span class="metric-num">{{ test_roc }}%</span>
+          </div>
+        </div>
+      </div>
+      <div class="model-meta-footer">
+        <span class="meta-tag"><i class="fas fa-shield"></i> Post-Model Affordability Gate Active</span>
+      </div>
+    </div>
+
+  </aside>
+
+  <!-- Right Column: Interactive Underwriting Application Form -->
+  <div class="form-area">
+    <div class="glass-card form-card">
+      
+      <!-- Card Top: Header & Progress Counter -->
+      <div class="form-card-header">
+        <div class="form-card-title-group">
+          <div class="header-icon-wrap primary">
+            <i class="fas fa-file-signature"></i>
+          </div>
+          <div>
+            <h2 class="form-main-title">{{ tr.applicant_details }}</h2>
+            <p class="form-sub-title">Complete the underwriting fields below for automated eligibility analysis.</p>
+          </div>
+        </div>
+        <div class="form-header-actions">
+          <button type="button" class="btn-text-action" id="btn-reset-form" title="Clear all input fields">
+            <i class="fas fa-rotate-left"></i>
+            <span>{{ tr.reset_form }}</span>
+          </button>
+          <div class="progress-indicator-pill" id="form-progress-indicator">
+            <div class="progress-ring-circle"></div>
+            <span id="progress-label">0 / 12 {{ tr.fields_label }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Linear Stepper Progress Bar -->
+      <div class="form-progress-container">
+        <div class="form-progress-fill" id="form-progress-fill" style="width: 0%"></div>
+      </div>
+
+      <!-- Main Form -->
+      <form method="post" action="{{ url_for('predict', lang=lang) }}" id="loan-form" novalidate>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="lang" value="{{ lang }}">
+        <input type="hidden" name="Loan_Type" id="Loan_Type_input" value="{{ form_values.get('Loan_Type', '') }}" required>
+
+        <!-- ============================================================== -->
+        <!-- SECTION 1: LOAN PRODUCT & CATEGORY SELECTION                   -->
+        <!-- ============================================================== -->
+        <div class="form-section" id="section-loan-type">
+          <div class="form-section-header">
+            <div class="section-number">1</div>
+            <div>
+              <div class="form-section-title">{{ tr.loan_type_select }}</div>
+              <div class="form-section-hint">{{ tr.loan_type_sub }}</div>
+            </div>
+          </div>
+
+          <!-- Prediction Scope Transparency Banner -->
+          <div class="scope-notice-banner" style="background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.22); border-radius: 10px; padding: 0.85rem 1.15rem; margin-bottom: 1.25rem; display: flex; gap: 0.75rem; align-items: flex-start;">
+            <i class="fas fa-circle-info" style="color: var(--accent-blue); font-size: 1.05rem; margin-top: 0.15rem; flex-shrink: 0;"></i>
+            <div style="font-size: 0.81rem; line-height: 1.45; color: var(--text-secondary);">
+              <strong style="color: var(--text-primary);">Prediction Scope Transparency:</strong>
+              The machine learning model is trained specifically on historical Housing/Home Loan applications (Analytics Vidhya dataset, 614 applications). The other 5 loan categories (Personal, Vehicle, Education, Agricultural, MSME) are provided for banking educational exploration, document guidance, and underwriting policy simulation; the statistical ML model has not learned separate multi-product risk profiles for them.
+            </div>
+          </div>
+
+          <div class="loan-type-grid" id="loan-type-grid" role="radiogroup" aria-label="Loan Products">
+            {% for name, cfg in loan_type_config.items() %}
+            <div class="loan-type-card {% if form_values.get('Loan_Type') == name %}active{% endif %}"
+                 data-loan-type="{{ name }}"
+                 data-term="{{ cfg.default_term }}"
+                 data-dti="{{ cfg.max_dti }}"
+                 data-amount="{{ cfg.default_amount }}"
+                 tabindex="0"
+                 role="radio"
+                 aria-checked="{% if form_values.get('Loan_Type') == name %}true{% else %}false{% endif %}">
+              <div class="loan-card-top">
+                <div class="loan-card-icon icon-{{ cfg.badge_color }}">
+                  <i class="fas {{ cfg.icon }}"></i>
+                </div>
+                <span class="loan-card-dti-badge">Max {{ cfg.max_dti | int }}% DTI</span>
+              </div>
+              <div class="loan-card-name">{{ cat_display.get(name, name) }}</div>
+              <div class="loan-card-range">{{ cfg.typical_amount }}</div>
+              <div class="loan-card-interest"><i class="fas fa-percent"></i> {{ cfg.interest_range }}</div>
+              <div class="loan-card-docs-tag">
+                <a href="{{ url_for('loan_documents', type=name, lang=lang) }}" target="_blank" rel="noopener noreferrer" class="loan-doc-mini-link" title="Open {{ name }} required documents in new tab">
+                  <i class="fas fa-file-shield"></i> {{ tr.docs_guide_nav }} <i class="fas fa-arrow-up-right-from-square"></i>
+                </a>
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+
+        <!-- ============================================================== -->
+        <!-- SECTION 2: PERSONAL & HOUSEHOLD INFORMATION                    -->
+        <!-- ============================================================== -->
+        <div class="form-section" id="section-personal">
+          <div class="form-section-header">
+            <div class="section-number">2</div>
+            <div>
+              <div class="form-section-title">{{ tr.personal_info }}</div>
+              <div class="form-section-hint">Demographic criteria evaluated by the historical underwriting pipeline.</div>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <!-- Gender -->
+            <div class="form-group">
+              <label class="form-label" for="Gender">
+                <i class="fas fa-venus-mars"></i>
+                {{ field_labels['Gender'] }}
+              </label>
+              <div class="segmented-control" data-for="Gender">
+                {% for choice in categorical_choices['Gender'] %}
+                <button type="button" 
+                        class="segment-pill {% if form_values.get('Gender') == choice %}active{% endif %}" 
+                        data-val="{{ choice }}">
+                  {% if choice == 'Male' %}<i class="fas fa-mars"></i>{% else %}<i class="fas fa-venus"></i>{% endif %}
+                  {{ cat_display.get(choice, choice) }}
+                </button>
+                {% endfor %}
+                <input type="hidden" name="Gender" id="Gender" value="{{ form_values.get('Gender', '') }}" required>
+              </div>
+            </div>
+
+            <!-- Marital Status -->
+            <div class="form-group">
+              <label class="form-label" for="Married">
+                <i class="fas fa-ring"></i>
+                {{ field_labels['Married'] }}
+              </label>
+              <div class="segmented-control" data-for="Married">
+                {% for choice in categorical_choices['Married'] %}
+                <button type="button" 
+                        class="segment-pill {% if form_values.get('Married') == choice %}active{% endif %}" 
+                        data-val="{{ choice }}">
+                  {% if choice == 'Yes' %}<i class="fas fa-check"></i>{% else %}<i class="fas fa-user"></i>{% endif %}
+                  {{ cat_display.get(choice, choice) }}
+                </button>
+                {% endfor %}
+                <input type="hidden" name="Married" id="Married" value="{{ form_values.get('Married', '') }}" required>
+              </div>
+            </div>
+
+            <!-- Dependents -->
+            <div class="form-group">
+              <label class="form-label" for="Dependents">
+                <i class="fas fa-people-roof"></i>
+                {{ field_labels['Dependents'] }}
+              </label>
+              <div class="segmented-control-mini" data-for="Dependents">
+                {% for choice in categorical_choices['Dependents'] %}
+                <button type="button" 
+                        class="segment-pill-mini {% if form_values.get('Dependents') == choice %}active{% endif %}" 
+                        data-val="{{ choice }}">
+                  {{ choice }}
+                </button>
+                {% endfor %}
+                <input type="hidden" name="Dependents" id="Dependents" value="{{ form_values.get('Dependents', '') }}" required>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============================================================== -->
+        <!-- SECTION 3: EMPLOYMENT & PROPERTY LOCATION                      -->
+        <!-- ============================================================== -->
+        <div class="form-section" id="section-employment">
+          <div class="form-section-header">
+            <div class="section-number">3</div>
+            <div>
+              <div class="form-section-title">{{ tr.employment_details }}</div>
+              <div class="form-section-hint">Educational background, occupational structure, and property classification.</div>
+            </div>
+          </div>
+
+          <div class="form-grid-employment">
+            <!-- Education -->
+            <div class="form-group">
+              <label class="form-label" for="Education">
+                <i class="fas fa-graduation-cap"></i>
+                {{ field_labels['Education'] }}
+              </label>
+              <div class="segmented-control" data-for="Education">
+                {% for choice in categorical_choices['Education'] %}
+                <button type="button" 
+                        class="segment-pill {% if form_values.get('Education') == choice %}active{% endif %}" 
+                        data-val="{{ choice }}">
+                  {% if choice == 'Graduate' %}<i class="fas fa-award"></i>{% else %}<i class="fas fa-book"></i>{% endif %}
+                  {{ cat_display.get(choice, choice) }}
+                </button>
+                {% endfor %}
+                <input type="hidden" name="Education" id="Education" value="{{ form_values.get('Education', '') }}" required>
+              </div>
+            </div>
+
+            <!-- Self Employed -->
+            <div class="form-group">
+              <label class="form-label" for="Self_Employed">
+                <i class="fas fa-briefcase"></i>
+                {{ field_labels['Self_Employed'] }}
+              </label>
+              <div class="segmented-control" data-for="Self_Employed">
+                {% for choice in categorical_choices['Self_Employed'] %}
+                <button type="button" 
+                        class="segment-pill {% if form_values.get('Self_Employed') == choice %}active{% endif %}" 
+                        data-val="{{ choice }}">
+                  {% if choice == 'Yes' %}<i class="fas fa-building"></i>{% else %}<i class="fas fa-user-tie"></i>{% endif %}
+                  {{ cat_display.get(choice, choice) }}
+                </button>
+                {% endfor %}
+                <input type="hidden" name="Self_Employed" id="Self_Employed" value="{{ form_values.get('Self_Employed', '') }}" required>
+              </div>
+            </div>
+
+            <!-- Property Area -->
+            <div class="form-group form-group-full">
+              <label class="form-label" for="Property_Area">
+                <i class="fas fa-map-location-dot"></i>
+                {{ field_labels['Property_Area'] }}
+              </label>
+              <div class="segmented-control" data-for="Property_Area">
+                {% for choice in categorical_choices['Property_Area'] %}
+                <button type="button" 
+                        class="segment-pill {% if form_values.get('Property_Area') == choice %}active{% endif %}" 
+                        data-val="{{ choice }}">
+                  {% if choice == 'Urban' %}<i class="fas fa-city"></i>
+                  {% elif choice == 'Semiurban' %}<i class="fas fa-tree-city"></i>
+                  {% else %}<i class="fas fa-mountain-sun"></i>{% endif %}
+                  {{ cat_display.get(choice, choice) }}
+                </button>
+                {% endfor %}
+                <input type="hidden" name="Property_Area" id="Property_Area" value="{{ form_values.get('Property_Area', '') }}" required>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============================================================== -->
+        <!-- SECTION 4: FINANCIALS, LOAN SPECS & DEBT OBLIGATIONS            -->
+        <!-- ============================================================== -->
+        <div class="form-section" id="section-financials">
+          <div class="form-section-header">
+            <div class="section-number">4</div>
+            <div>
+              <div class="form-section-title">{{ tr.financial_info }} & Obligations</div>
+              <div class="form-section-hint">Household cashflows, requested financing, and current debt servicing load.</div>
+            </div>
+          </div>
+
+          <div class="form-grid-2col">
+            
+            <!-- Applicant Income -->
+            <div class="form-group">
+              <div class="label-row">
+                <label class="form-label" for="ApplicantIncome">
+                  <i class="fas fa-wallet"></i>
+                  {{ field_labels['ApplicantIncome'] }}
+                </label>
+                <span class="live-tag" id="ApplicantIncome-display"></span>
+              </div>
+              <div class="input-wrapper">
+                <span class="input-prefix">₹</span>
+                <input type="number" min="0" step="100" class="form-input currency-input" name="ApplicantIncome" id="ApplicantIncome"
+                       placeholder="e.g. 65000" value="{{ form_values.get('ApplicantIncome', '') }}" required>
+              </div>
+              <div class="quick-chip-row">
+                <span class="quick-chip-label">{{ tr.quick_add }}:</span>
+                <button type="button" class="quick-chip" data-target="ApplicantIncome" data-add="10000">+10k</button>
+                <button type="button" class="quick-chip" data-target="ApplicantIncome" data-add="25000">+25k</button>
+                <button type="button" class="quick-chip" data-target="ApplicantIncome" data-add="50000">+50k</button>
+              </div>
+            </div>
+
+            <!-- Co-applicant Income -->
+            <div class="form-group">
+              <div class="label-row">
+                <label class="form-label" for="CoapplicantIncome">
+                  <i class="fas fa-user-plus"></i>
+                  {{ field_labels['CoapplicantIncome'] }}
+                </label>
+                <span class="live-tag" id="CoapplicantIncome-display"></span>
+              </div>
+              <div class="input-wrapper">
+                <span class="input-prefix">₹</span>
+                <input type="number" min="0" step="100" class="form-input currency-input" name="CoapplicantIncome" id="CoapplicantIncome"
+                       placeholder="e.g. 25000" value="{{ form_values.get('CoapplicantIncome', '') }}" required>
+              </div>
+              <div class="quick-chip-row">
+                <span class="quick-chip-label">{{ tr.quick_add }}:</span>
+                <button type="button" class="quick-chip" data-target="CoapplicantIncome" data-add="10000">+10k</button>
+                <button type="button" class="quick-chip" data-target="CoapplicantIncome" data-add="25000">+25k</button>
+                <button type="button" class="quick-chip" data-target="CoapplicantIncome" data-val="0">₹0</button>
+              </div>
+            </div>
+
+            <!-- Requested Loan Amount -->
+            <div class="form-group">
+              <div class="label-row">
+                <label class="form-label" for="LoanAmount">
+                  <i class="fas fa-hand-holding-dollar"></i>
+                  {{ field_labels['LoanAmount'] }}
+                </label>
+                <span class="live-tag highlight" id="LoanAmount-display"></span>
+              </div>
+              <div class="input-wrapper">
+                <span class="input-prefix">₹</span>
+                <input type="number" min="1000" step="1000" class="form-input currency-input" name="LoanAmount" id="LoanAmount"
+                       placeholder="e.g. 120000" value="{{ form_values.get('LoanAmount', '') }}" required>
+              </div>
+              <div class="quick-chip-row">
+                <span class="quick-chip-label">{{ tr.quick_add }}:</span>
+                <button type="button" class="quick-chip" data-target="LoanAmount" data-add="50000">+50k</button>
+                <button type="button" class="quick-chip" data-target="LoanAmount" data-add="100000">+1L</button>
+                <button type="button" class="quick-chip" data-target="LoanAmount" data-add="500000">+5L</button>
+              </div>
+            </div>
+
+            <!-- Loan Amount Term -->
+            <div class="form-group">
+              <div class="label-row">
+                <label class="form-label" for="Loan_Amount_Term">
+                  <i class="fas fa-calendar-days"></i>
+                  {{ field_labels['Loan_Amount_Term'] }}
+                </label>
+                <span class="live-tag" id="term-years-display"></span>
+              </div>
+              <div class="input-wrapper">
+                <input type="number" min="6" max="600" step="6" class="form-input" name="Loan_Amount_Term" id="Loan_Amount_Term"
+                       placeholder="e.g. 180" value="{{ form_values.get('Loan_Amount_Term', '') }}" required>
+                <span class="input-suffix">{{ tr.months }}</span>
+              </div>
+              <div class="slider-wrapper">
+                <input type="range" min="12" max="360" step="12" value="{{ form_values.get('Loan_Amount_Term', '180') }}" class="form-range-slider" id="Loan_Amount_Term_slider">
+                <div class="range-labels">
+                  <span>1 yr</span>
+                  <span>5 yrs</span>
+                  <span>10 yrs</span>
+                  <span>20 yrs</span>
+                  <span>30 yrs</span>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Credit History Meets Guidelines -->
+          <div class="form-group credit-history-group">
+            <label class="form-label" for="Credit_History">
+              <i class="fas fa-credit-card"></i>
+              {{ field_labels['Credit_History'] }}
+              <span class="badge-vital">Vital Signal (~40% Model Weight)</span>
+            </label>
+            <div class="credit-toggle-grid" data-for="Credit_History">
+              <button type="button" 
+                      class="credit-toggle-card credit-yes {% if form_values.get('Credit_History') == '1' %}active{% endif %}" 
+                      data-val="1">
+                <div class="credit-toggle-icon"><i class="fas fa-shield-check"></i></div>
+                <div class="credit-toggle-body">
+                  <div class="credit-toggle-title">{{ tr.credit_yes }}</div>
+                  <div class="credit-toggle-desc">No past defaults, regular EMI repayments on record</div>
+                </div>
+              </button>
+              <button type="button" 
+                      class="credit-toggle-card credit-no {% if form_values.get('Credit_History') == '0' %}active{% endif %}" 
+                      data-val="0">
+                <div class="credit-toggle-icon"><i class="fas fa-shield-xmark"></i></div>
+                <div class="credit-toggle-body">
+                  <div class="credit-toggle-title">{{ tr.credit_no }}</div>
+                  <div class="credit-toggle-desc">Past 30+ day defaults or insufficient credit history</div>
+                </div>
+              </button>
+              <input type="hidden" name="Credit_History" id="Credit_History" value="{{ form_values.get('Credit_History', '') }}" required>
+            </div>
+          </div>
+
+          <!-- Existing Active Loan Obligations -->
+          <div class="existing-loans-block">
+            <div class="label-row">
+              <label class="form-label" for="Has_Existing_Loans">
+                <i class="fas fa-layer-group"></i>
+                {{ field_labels['Has_Existing_Loans'] }}
+              </label>
+            </div>
+            
+            <div class="segmented-control" data-for="Has_Existing_Loans">
+              {% for choice in categorical_choices['Has_Existing_Loans'] %}
+              <button type="button" 
+                      class="segment-pill {% if form_values.get('Has_Existing_Loans') == choice %}active{% endif %}" 
+                      data-val="{{ choice }}">
+                {% if choice == 'Yes' %}<i class="fas fa-triangle-exclamation" style="color:var(--accent-amber);"></i>{% else %}<i class="fas fa-circle-check" style="color:var(--accent-green);"></i>{% endif %}
+                {{ cat_display.get(choice, choice) }}
+              </button>
+              {% endfor %}
+              <input type="hidden" name="Has_Existing_Loans" id="Has_Existing_Loans" value="{{ form_values.get('Has_Existing_Loans', '') }}" required>
+            </div>
+
+            <!-- Subfields: displayed only when Has_Existing_Loans is Yes -->
+            <div class="existing-loan-details" id="existing-loan-details" 
+                 style="display: {% if form_values.get('Has_Existing_Loans') == 'Yes' %}grid{% else %}none{% endif %};">
+              
+              <div class="form-group">
+                <label class="form-label" for="Num_Existing_Loans">
+                  <i class="fas fa-list-ol"></i>
+                  {{ field_labels['Num_Existing_Loans'] }}
+                </label>
+                <div class="input-wrapper">
+                  <input type="number" min="1" max="20" step="1" class="form-input"
+                         name="Num_Existing_Loans" id="Num_Existing_Loans"
+                         placeholder="e.g. 2"
+                         value="{{ form_values.get('Num_Existing_Loans', '') }}">
+                </div>
+              </div>
+
+              <div class="form-group">
+                <div class="label-row">
+                  <label class="form-label" for="Existing_Monthly_EMI">
+                    <i class="fas fa-money-bill-transfer"></i>
+                    {{ field_labels['Existing_Monthly_EMI'] }}
+                  </label>
+                  <span class="live-tag" id="Existing_Monthly_EMI-display"></span>
+                </div>
+                <div class="input-wrapper">
+                  <span class="input-prefix">₹</span>
+                  <input type="number" min="0" step="100" class="form-input currency-input"
+                         name="Existing_Monthly_EMI" id="Existing_Monthly_EMI"
+                         placeholder="e.g. 8000"
+                         value="{{ form_values.get('Existing_Monthly_EMI', '') }}">
+                </div>
+              </div>
+
+            </div>
+          </div>
+
+          <!-- Live Interactive Affordability HUD -->
+          <div class="affordability-card" id="affordability-card">
+            <div class="affordability-card-top">
+              <div class="affordability-title">
+                <i class="fas fa-gauge-high"></i>
+                <span>{{ tr.live_affordability }}</span>
+              </div>
+              <div class="affordability-badge-pill" id="affordability-pill">Healthy DTI</div>
+            </div>
+
+            <div class="affordability-grid">
+              <!-- Metric 1: Monthly Disposable Surplus -->
+              <div class="afford-metric">
+                <span class="afford-label">{{ tr.net_disposable }}</span>
+                <span class="afford-value" id="net-disposable">₹ —</span>
+                <span class="afford-hint">{{ tr.after_all_emis }}</span>
+              </div>
+
+              <!-- Metric 2: Total DTI -->
+              <div class="afford-metric">
+                <span class="afford-label">{{ tr.total_dti }}</span>
+                <span class="afford-value" id="total-dti">— %</span>
+                <span class="afford-hint">{{ tr.new_existing_emis }}</span>
+              </div>
+
+              <!-- Metric 3: Proposed Loan EMI -->
+              <div class="afford-metric">
+                <span class="afford-label">{{ tr.new_loan_emi_est }}</span>
+                <span class="afford-value" id="new-emi">₹ —</span>
+                <span class="afford-hint">{{ tr.loan_div_term }}</span>
+              </div>
+            </div>
+
+            <!-- Dynamic DTI Progress Track -->
+            <div class="dti-meter-wrap">
+              <div class="dti-meter-bar">
+                <div class="dti-meter-fill" id="dti-meter-fill" style="width: 0%"></div>
+                <div class="dti-threshold-marker" style="left: 40%" title="Recommended Threshold (40%)"></div>
+                <div class="dti-threshold-marker danger-marker" style="left: 60%" title="Strict Underwriting Ceiling (60%)"></div>
+              </div>
+              <div class="dti-meter-labels">
+                <span>0% Safe</span>
+                <span>40% Target</span>
+                <span>60% Max Limit</span>
+              </div>
+            </div>
+
+            <div class="afford-status" id="afford-status"></div>
+          </div>
+
+        </div>
+
+        <!-- Submit & Evaluation Trigger Area -->
+        <div class="form-submit-area">
+          <button type="submit" class="btn-predict-hero" id="predict-btn" {% if not model_ready %}disabled{% endif %}>
+            <span class="btn-text">
+              <i class="fas fa-wand-magic-sparkles"></i>
+              <span>{{ tr.predict_btn }}</span>
+            </span>
+            <span class="btn-loading" style="display:none;">
+              <i class="fas fa-circle-notch fa-spin"></i>
+              <span>{{ tr.analysing }}</span>
+            </span>
+          </button>
+          {% if not model_ready %}
+          <p class="model-unavailable-msg">
+            <i class="fas fa-triangle-exclamation"></i>
+            {{ tr.run_train_first | safe }}
+          </p>
+          {% endif %}
+        </div>
+
+      </form>
+
+    </div>
+  </div>
+</div>
+
+<script nonce="{{ csp_nonce }}">
+  const DEFAULT_DEMOS = {
+    "demo_strong_1": {
+      "type": "strong",
+      "values": {
+        "Loan_Type": "Home Loan", "Gender": "Female", "Married": "Yes", "Dependents": "0",
+        "Education": "Graduate", "Self_Employed": "No", "ApplicantIncome": "6500",
+        "CoapplicantIncome": "2500", "LoanAmount": "120000", "Loan_Amount_Term": "360",
+        "Credit_History": "1", "Property_Area": "Urban", "Has_Existing_Loans": "No",
+        "Num_Existing_Loans": "0", "Existing_Monthly_EMI": "0"
+      }
+    },
+    "demo_strong_2": {
+      "type": "strong",
+      "values": {
+        "Loan_Type": "Business/MSME Loan", "Gender": "Male", "Married": "Yes", "Dependents": "1",
+        "Education": "Graduate", "Self_Employed": "Yes", "ApplicantIncome": "9000",
+        "CoapplicantIncome": "3000", "LoanAmount": "160000", "Loan_Amount_Term": "360",
+        "Credit_History": "1", "Property_Area": "Semiurban", "Has_Existing_Loans": "Yes",
+        "Num_Existing_Loans": "1", "Existing_Monthly_EMI": "800"
+      }
+    },
+    "demo_weak_1": {
+      "type": "weak",
+      "values": {
+        "Loan_Type": "Personal Loan", "Gender": "Male", "Married": "No", "Dependents": "2",
+        "Education": "Not Graduate", "Self_Employed": "Yes", "ApplicantIncome": "2200",
+        "CoapplicantIncome": "0", "LoanAmount": "150000", "Loan_Amount_Term": "360",
+        "Credit_History": "0", "Property_Area": "Rural", "Has_Existing_Loans": "Yes",
+        "Num_Existing_Loans": "2", "Existing_Monthly_EMI": "800"
+      }
+    },
+    "demo_weak_2": {
+      "type": "weak",
+      "values": {
+        "Loan_Type": "Personal Loan", "Gender": "Female", "Married": "No", "Dependents": "1",
+        "Education": "Graduate", "Self_Employed": "No", "ApplicantIncome": "3500",
+        "CoapplicantIncome": "0", "LoanAmount": "200000", "Loan_Amount_Term": "180",
+        "Credit_History": "1", "Property_Area": "Rural", "Has_Existing_Loans": "Yes",
+        "Num_Existing_Loans": "3", "Existing_Monthly_EMI": "2200"
+      }
+    }
+  };
+  const DEMO_SCENARIOS = Object.assign({}, DEFAULT_DEMOS, {{ demo_scenarios | tojson }});
+  const LOAN_TYPE_CONFIG = {{ loan_type_config | tojson }};
+  const MAX_TOTAL_DTI = 60;
+
+  // Translated affordability status messages
+  const AFFORD_MSGS = {
+    danger:  {{ tr.afford_danger | tojson }},
+    warning: {{ tr.afford_warning | tojson }},
+    good:    {{ tr.afford_good | tojson }},
+  };
+
+  const FIELDS_LABEL = {{ tr.fields_label | tojson }};
+</script>
+{% endblock %}

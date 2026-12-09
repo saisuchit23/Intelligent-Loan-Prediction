@@ -1,0 +1,16 @@
+{
+  "pythonVersion": "3.11",
+  "venvPath": ".",
+  "venv": "venv311",
+  "include": [
+    "src",
+    "app.py"
+  ],
+  "exclude": [
+    "venv",
+    "venv311",
+    "**/__pycache__"
+  ],
+  "reportMissingImports": "warning",
+  "reportMissingModuleSource": "none"
+}

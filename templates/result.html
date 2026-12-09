@@ -1,0 +1,731 @@
+{% extends "base.html" %}
+{% block title %}{{ tr.result_title }}{% endblock %}
+
+{% block content %}
+
+<div class="result-page">
+
+  <!-- ============================================================== -->
+  <!-- 1. DECISION VERDICT HERO BANNER                                -->
+  <!-- ============================================================== -->
+  <div class="result-hero {% if result.raw_prediction == 1 %}result-approved{% else %}result-rejected{% endif %}" id="result-hero">
+    
+    <!-- Dynamic Ambient Luminous Orb -->
+    <div class="result-orb" aria-hidden="true"></div>
+
+    <div class="result-hero-inner">
+      
+      <!-- Status Icon -->
+      <div class="result-icon-wrap" id="result-icon">
+        {% if result.raw_prediction == 1 %}
+          <i class="fas fa-circle-check"></i>
+        {% else %}
+          <i class="fas fa-circle-xmark"></i>
+        {% endif %}
+      </div>
+
+      <!-- Verdict Heading & Rationale Subtitle -->
+      <div class="result-verdict-group">
+        <div class="result-tier-pill">
+          {% if result.raw_prediction == 1 %}
+            <i class="fas fa-award"></i> Tier A · Prime Credit Profile
+          {% else %}
+            <i class="fas fa-triangle-exclamation"></i> Tier C · Elevated Risk Grade
+          {% endif %}
+        </div>
+        <h1 class="result-label" id="result-label">
+          {% if result.raw_prediction == 1 %}{{ tr.eligible }}{% else %}{{ tr.not_eligible }}{% endif %}
+        </h1>
+        <p class="result-sublabel">
+          {% if result.raw_prediction == 1 %}
+            {{ tr.eligible_msg | safe }}
+          {% else %}
+            {{ tr.not_eligible_msg | safe }}
+          {% endif %}
+        </p>
+      </div>
+
+      <!-- Speedometer Radial Confidence Gauge -->
+      {% if result.probability is not none %}
+      <div class="gauge-container" id="gauge-container">
+        <div class="gauge-label-top">{{ tr.model_confidence }}</div>
+        
+        <svg class="gauge-svg" viewBox="0 0 200 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Model Confidence Gauge">
+          <!-- Background arc -->
+          <path class="gauge-track"
+                d="M 20 110 A 80 80 0 0 1 180 110"
+                fill="none" stroke-width="14" stroke-linecap="round"/>
+          <!-- Dynamic Value arc -->
+          <path class="gauge-fill {% if result.raw_prediction == 1 %}gauge-green{% else %}gauge-red{% endif %}"
+                id="gauge-arc"
+                d="M 20 110 A 80 80 0 0 1 180 110"
+                fill="none" stroke-width="14" stroke-linecap="round"
+                stroke-dasharray="0 251.2"
+                data-value="{{ (result.probability * 100) | round(1) }}"/>
+          <!-- Center percentage -->
+          <text x="100" y="93" text-anchor="middle" class="gauge-percent" id="gauge-percent">0%</text>
+          <text x="100" y="112" text-anchor="middle" class="gauge-sublabel-text">{{ tr.p_eligible }}</text>
+        </svg>
+
+        <!-- Risk Spectrum Bar -->
+        <div class="confidence-bar-wrap">
+          <div class="conf-labels">
+            <span>{{ tr.low_risk }}</span>
+            <span>{{ tr.high_risk }}</span>
+          </div>
+          <div class="confidence-bar">
+            <div class="confidence-fill {% if result.raw_prediction == 1 %}conf-green{% else %}conf-red{% endif %}"
+                 id="confidence-fill"
+                 style="width: 0%"
+                 data-target="{{ (result.probability * 100) | round(1) }}">
+            </div>
+          </div>
+          <div class="conf-value" id="conf-value">{{ "%.1f"|format(result.probability * 100) }}% {{ tr.prob_eligibility }}</div>
+        </div>
+      </div>
+      {% endif %}
+
+    </div>
+
+    <!-- Engine Attribution Bar -->
+    <div class="model-attribution-strip">
+      <div class="attr-item">
+        <i class="fas fa-microchip"></i>
+        <span>{{ tr.predicted_by }} <strong>{{ result.model_name }}</strong></span>
+      </div>
+      <div class="attr-divider"></div>
+      <div class="attr-item">
+        <i class="fas fa-bullseye"></i>
+        <span>Classification Threshold: <strong>{{ "%.1f"|format(result.threshold_used * 100) }}%</strong></span>
+      </div>
+      <div class="attr-divider"></div>
+      <div class="attr-item">
+        <i class="fas fa-clock"></i>
+        <span>Inference Latency: <strong>&lt; 15 ms</strong></span>
+      </div>
+    </div>
+
+  </div>
+
+  {% if result.is_affordability_override %}
+  <!-- Explicit Rule-Based Policy Override Callout -->
+  <div class="policy-override-card" style="background: rgba(239, 68, 68, 0.1); border: 1.5px solid rgba(239, 68, 68, 0.35); border-radius: 12px; padding: 1.25rem 1.5rem; margin: 1.5rem auto 0 auto; max-width: 960px;">
+    <div style="display: flex; gap: 1rem; align-items: flex-start;">
+      <div style="width: 44px; height: 44px; border-radius: 10px; background: rgba(239, 68, 68, 0.2); color: var(--accent-red); display: flex; align-items: center; justify-content: center; font-size: 1.3rem; flex-shrink: 0;">
+        <i class="fas fa-hand-holding-dollar"></i>
+      </div>
+      <div style="flex: 1;">
+        <div style="display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.35rem;">
+          <span style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; background: rgba(239, 68, 68, 0.25); color: #f87171; padding: 0.2rem 0.6rem; border-radius: 9999px;">
+            <i class="fas fa-shield-halved"></i> Bank Policy Rule Override
+          </span>
+          <span style="font-size: 0.8rem; color: var(--text-muted);">
+            ML Model Statistical Prediction: <strong style="color: var(--text-primary);">{{ result.ml_label }}</strong> ({{ "%.1f"|format(result.probability * 100) }}% statistical score)
+          </span>
+        </div>
+        <div style="font-size: 0.95rem; font-weight: 600; color: #fca5a5; margin-bottom: 0.35rem;">
+          {{ result.override_reason }}
+        </div>
+        <p style="font-size: 0.82rem; color: var(--text-muted); margin: 0; line-height: 1.45;">
+          <em>Rule vs ML Model Separation:</em> The machine learning classifier evaluated the application's demographic and credit history parameters as {{ result.ml_label }}. However, the institution's deterministic cashflow underwriting guidelines (DTI ceiling and subsistence disposable income) strictly override statistical predictions. Under standard banking compliance, credit cannot be extended when debt obligations exceed allowable capacity.
+        </p>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- ============================================================== -->
+  <!-- 2. FINANCIAL WATERFALL & CASHFLOW BREAKDOWN                     -->
+  <!-- ============================================================== -->
+  {% set applicant_income = applicant.get('ApplicantIncome', 0) | float %}
+  {% set coapplicant_income = applicant.get('CoapplicantIncome', 0) | float %}
+  {% set total_income = applicant_income + coapplicant_income %}
+  {% set loan_amount = applicant.get('LoanAmount', 0) | float %}
+  {% set loan_term = applicant.get('Loan_Amount_Term', 360) | float %}
+  {% set new_emi = (loan_amount / loan_term) if loan_term > 0 else 0 %}
+  {% set existing_emi = applicant.get('Existing_Monthly_EMI', 0) | float %}
+  {% set total_debt = new_emi + existing_emi %}
+  {% set net_surplus = total_income - total_debt %}
+  {% set dti_pct = (total_debt / total_income * 100) if total_income > 0 else 0 %}
+
+  <div class="glass-card cashflow-breakdown-card">
+    <div class="card-header-custom">
+      <div class="header-icon-wrap primary">
+        <i class="fas fa-money-bill-transfer"></i>
+      </div>
+      <div class="header-text-wrap">
+        <span class="card-title">Household Debt & Cashflow Underwriting Analysis</span>
+        <span class="card-subtitle-micro">Total Income vs Debt Servicing Load</span>
+      </div>
+    </div>
+
+    <div class="cashflow-grid">
+      <div class="cashflow-tile">
+        <div class="cashflow-label">Gross Household Income</div>
+        <div class="cashflow-val">₹{{ "{:,.0f}".format(total_income) }}</div>
+        <div class="cashflow-sub">Applicant + Co-applicant</div>
+      </div>
+
+      <div class="cashflow-tile">
+        <div class="cashflow-label">Existing Loan EMIs</div>
+        <div class="cashflow-val text-amber">₹{{ "{:,.0f}".format(existing_emi) }}</div>
+        <div class="cashflow-sub">{{ applicant.get('Num_Existing_Loans', 0) }} active accounts</div>
+      </div>
+
+      <div class="cashflow-tile">
+        <div class="cashflow-label">Proposed New EMI</div>
+        <div class="cashflow-val text-blue">₹{{ "{:,.0f}".format(new_emi) }}</div>
+        <div class="cashflow-sub">Over {{ loan_term | int }} months</div>
+      </div>
+
+      <div class="cashflow-tile highlight">
+        <div class="cashflow-label">Net Monthly Disposable</div>
+        <div class="cashflow-val {% if net_surplus >= 1000 %}text-green{% else %}text-red{% endif %}">
+          ₹{{ "{:,.0f}".format(net_surplus) }}
+        </div>
+        <div class="cashflow-sub">DTI: {{ "%.1f"|format(dti_pct) }}% (Max 60%)</div>
+      </div>
+    </div>
+
+    <!-- Visual Waterfall Bar -->
+    <div class="waterfall-bar-container">
+      {% set existing_pct = (existing_emi / total_income * 100) if total_income > 0 else 0 %}
+      {% set new_pct = (new_emi / total_income * 100) if total_income > 0 else 0 %}
+      {% set surplus_pct = [0, 100 - existing_pct - new_pct] | max %}
+      <div class="waterfall-bar">
+        <div class="waterfall-segment seg-existing" style="width: {{ [existing_pct, 100]|min }}%" title="Existing EMIs: {{ '%.1f'|format(existing_pct) }}%"></div>
+        <div class="waterfall-segment seg-new" style="width: {{ [new_pct, 100]|min }}%" title="New Loan EMI: {{ '%.1f'|format(new_pct) }}%"></div>
+        <div class="waterfall-segment seg-surplus" style="width: {{ surplus_pct }}%" title="Disposable Surplus: {{ '%.1f'|format(surplus_pct) }}%"></div>
+      </div>
+      <div class="waterfall-legend">
+        <div class="legend-item"><span class="legend-dot dot-existing"></span> Existing Debt ({{ "%.1f"|format(existing_pct) }}%)</div>
+        <div class="legend-item"><span class="legend-dot dot-new"></span> New Loan EMI ({{ "%.1f"|format(new_pct) }}%)</div>
+        <div class="legend-item"><span class="legend-dot dot-surplus"></span> Net Disposable Surplus ({{ "%.1f"|format(surplus_pct) }}%)</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- 3. INTERACTIVE "WHAT-IF" SCENARIO SIMULATOR                    -->
+  <!-- ============================================================== -->
+  <div class="glass-card what-if-simulator-card" id="what-if-card">
+    <div class="card-header-custom">
+      <div class="header-icon-wrap" style="background: rgba(99, 102, 241, 0.15); color: var(--accent-blue);">
+        <i class="fas fa-wand-magic-sparkles"></i>
+      </div>
+      <div class="header-text-wrap">
+        <span class="card-title">{{ tr.what_if_title }}</span>
+        <span class="card-subtitle-micro">{{ tr.what_if_sub }}</span>
+      </div>
+      <div class="sim-badge" id="sim-status-badge">Live Interactive</div>
+    </div>
+
+    <div class="sim-body">
+      <div class="sim-controls-grid">
+        
+        <!-- Slider 1: Loan Amount -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span class="sim-label"><i class="fas fa-hand-holding-dollar"></i> Adjust Loan Amount:</span>
+            <span class="sim-val" id="sim-loan-val">₹{{ "{:,.0f}".format(loan_amount) }}</span>
+          </div>
+          <input type="range" min="10000" max="500000" step="10000" value="{{ loan_amount | int }}" class="sim-slider" id="sim-loan-slider">
+          <div class="sim-range-hints">
+            <span>₹10,000</span>
+            <span>₹2,50,000</span>
+            <span>₹5,00,000</span>
+          </div>
+        </div>
+
+        <!-- Slider 2: Loan Term -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span class="sim-label"><i class="fas fa-calendar-days"></i> Adjust Loan Term:</span>
+            <span class="sim-val" id="sim-term-val">{{ loan_term | int }} months ({{ (loan_term / 12) | int }} yrs)</span>
+          </div>
+          <input type="range" min="12" max="360" step="12" value="{{ loan_term | int }}" class="sim-slider" id="sim-term-slider">
+          <div class="sim-range-hints">
+            <span>1 yr</span>
+            <span>10 yrs</span>
+            <span>20 yrs</span>
+            <span>30 yrs</span>
+          </div>
+        </div>
+
+        <!-- Slider 3: Co-Applicant Income -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span class="sim-label"><i class="fas fa-user-plus"></i> Add Co-Applicant Income:</span>
+            <span class="sim-val" id="sim-coincome-val">₹{{ "{:,.0f}".format(coapplicant_income) }} / mo</span>
+          </div>
+          <input type="range" min="0" max="50000" step="2500" value="{{ coapplicant_income | int }}" class="sim-slider" id="sim-coincome-slider">
+          <div class="sim-range-hints">
+            <span>₹0</span>
+            <span>₹25,000</span>
+            <span>₹50,000</span>
+          </div>
+        </div>
+
+        <!-- Toggle: Credit History -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span class="sim-label"><i class="fas fa-credit-card"></i> Credit History Status:</span>
+            <span class="sim-val" id="sim-credit-val">{% if applicant.get('Credit_History') == 1.0 %}Meets Guidelines{% else %}Non-Compliant{% endif %}</span>
+          </div>
+          <div class="sim-toggle-row">
+            <button type="button" class="sim-toggle-btn {% if applicant.get('Credit_History') == 1.0 %}active{% endif %}" id="sim-credit-yes" data-val="1">
+              <i class="fas fa-shield-check"></i> Meets Guidelines (1)
+            </button>
+            <button type="button" class="sim-toggle-btn {% if applicant.get('Credit_History') != 1.0 %}active{% endif %}" id="sim-credit-no" data-val="0">
+              <i class="fas fa-shield-xmark"></i> Defaulter / None (0)
+            </button>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Live Simulation Outcome Box -->
+      <div class="sim-outcome-box" id="sim-outcome-box">
+        <div class="sim-outcome-left">
+          <div class="sim-outcome-title">Projected Simulation Verdict:</div>
+          <div class="sim-outcome-verdict {% if result.raw_prediction == 1 %}verdict-eligible{% else %}verdict-ineligible{% endif %}" id="sim-verdict-text">
+            {% if result.raw_prediction == 1 %}Eligible (Approved){% else %}Not Eligible (Rejected){% endif %}
+          </div>
+        </div>
+        <div class="sim-outcome-metrics">
+          <div class="sim-metric-pill">
+            <span class="sim-p-label">Simulated Probability</span>
+            <span class="sim-p-val" id="sim-p-val">{{ "%.1f"|format(result.probability * 100) }}%</span>
+          </div>
+          <div class="sim-metric-pill">
+            <span class="sim-p-label">Simulated DTI</span>
+            <span class="sim-p-val" id="sim-dti-val">{{ "%.1f"|format(dti_pct) }}%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- 4. APPLICANT PROFILE SUMMARY & KEY DRIVERS BENTO GRID          -->
+  <!-- ============================================================== -->
+  <div class="result-grid">
+
+    <!-- Applicant Summary Bento -->
+    <div class="glass-card result-detail-card">
+      <div class="card-header-custom">
+        <div class="header-icon-wrap">
+          <i class="fas fa-user-tie"></i>
+        </div>
+        <div class="header-text-wrap">
+          <span class="card-title">{{ tr.applicant_profile_summary }}</span>
+          <span class="card-subtitle-micro">Underwriting Parameters Submitted</span>
+        </div>
+      </div>
+      <div class="detail-rows">
+        {% set icons = {
+          'Loan_Type': 'fa-landmark',
+          'Gender': 'fa-venus-mars',
+          'Married': 'fa-ring',
+          'Dependents': 'fa-people-group',
+          'Education': 'fa-graduation-cap',
+          'Self_Employed': 'fa-store',
+          'Property_Area': 'fa-map-location-dot',
+          'ApplicantIncome': 'fa-wallet',
+          'CoapplicantIncome': 'fa-user-plus',
+          'LoanAmount': 'fa-hand-holding-dollar',
+          'Loan_Amount_Term': 'fa-calendar-days',
+          'Credit_History': 'fa-credit-card',
+          'Has_Existing_Loans': 'fa-layer-group',
+          'Num_Existing_Loans': 'fa-list-ol',
+          'Existing_Monthly_EMI': 'fa-money-bill-wave'
+        } %}
+        {% for field, value in applicant.items() %}
+          <div class="detail-row">
+            <div class="detail-icon">
+              <i class="fas {{ icons.get(field, 'fa-circle') }}"></i>
+            </div>
+            <div class="detail-info">
+              <span class="detail-field">{{ field_labels.get(field, field) }}</span>
+              <span class="detail-value">
+                {% if field == 'Credit_History' %}
+                  {% if value == 1.0 or value == 1 %}
+                    <span class="status-badge-positive"><i class="fas fa-check"></i> {{ tr.credit_yes }}</span>
+                  {% else %}
+                    <span class="status-badge-negative"><i class="fas fa-xmark"></i> {{ tr.credit_no }}</span>
+                  {% endif %}
+                {% elif field == 'Has_Existing_Loans' %}
+                  {% if value == 'Yes' %}
+                    <span class="status-badge-warning"><i class="fas fa-triangle-exclamation"></i> {{ cat_display.get('Yes', 'Yes') }}</span>
+                  {% else %}
+                    <span class="status-badge-positive"><i class="fas fa-check"></i> {{ cat_display.get('No', 'No') }}</span>
+                  {% endif %}
+                {% elif field == 'Existing_Monthly_EMI' %}
+                  ₹{{ "{:,.0f}".format(value) }} {{ tr.per_month }}
+                {% elif field in ['ApplicantIncome', 'CoapplicantIncome'] %}
+                  ₹{{ "{:,.0f}".format(value) }}
+                {% elif field == 'LoanAmount' %}
+                  ₹{{ "{:,.0f}".format(value) }}
+                {% elif field == 'Loan_Amount_Term' %}
+                  {{ value | int }} {{ tr.months }}
+                {% elif field in ['Gender', 'Married', 'Self_Employed', 'Education', 'Property_Area', 'Loan_Type'] %}
+                  {{ cat_display.get(value|string, value) }}
+                {% else %}
+                  {{ value }}
+                {% endif %}
+              </span>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <!-- Right Side: Key Decision Factors & Disclaimers -->
+    <div class="result-side-column">
+
+      <!-- Key factors heuristic -->
+      <div class="glass-card factor-card">
+        <div class="card-header-custom">
+          <div class="header-icon-wrap primary">
+            <i class="fas fa-magnifying-glass-chart"></i>
+          </div>
+          <div class="header-text-wrap">
+            <span class="card-title">{{ tr.key_decision_factors }}</span>
+            <span class="card-subtitle-micro">Signals Driving the ML Decision</span>
+          </div>
+        </div>
+        
+        <div class="factor-list">
+          <!-- Credit History Factor -->
+          <div class="factor-item {% if applicant.get('Credit_History') == 1.0 %}factor-positive{% else %}factor-negative{% endif %}">
+            <div class="factor-icon">
+              <i class="fas fa-{% if applicant.get('Credit_History') == 1.0 %}circle-check{% else %}circle-xmark{% endif %}"></i>
+            </div>
+            <div>
+              <span class="factor-name">{{ tr.credit_history }}</span>
+              <span class="factor-desc">
+                {% if applicant.get('Credit_History') == 1.0 %}
+                  {{ tr.credit_meets }}
+                {% else %}
+                  {{ tr.credit_not_meets }}
+                {% endif %}
+              </span>
+            </div>
+          </div>
+
+          <!-- Applicant Income Factor -->
+          <div class="factor-item {% if applicant_income >= 4000 %}factor-positive{% else %}factor-neutral{% endif %}">
+            <div class="factor-icon">
+              <i class="fas fa-{% if applicant_income >= 4000 %}arrow-trend-up{% else %}minus{% endif %}"></i>
+            </div>
+            <div>
+              <span class="factor-name">{{ tr.applicant_income }}</span>
+              <span class="factor-desc">₹{{ "{:,.0f}".format(applicant_income) }} {{ tr.per_month }} (Total Household: ₹{{ "{:,.0f}".format(total_income) }})</span>
+            </div>
+          </div>
+
+          <!-- Total DTI Burden Factor -->
+          <div class="factor-item {% if dti_pct <= 40 %}factor-positive{% elif dti_pct <= 60 %}factor-neutral{% else %}factor-negative{% endif %}">
+            <div class="factor-icon">
+              <i class="fas fa-scale-balanced"></i>
+            </div>
+            <div>
+              <span class="factor-name">{{ tr.existing_debt_load }} & DTI</span>
+              <span class="factor-desc">
+                {% if applicant.get('Has_Existing_Loans') == 'Yes' %}
+                  ₹{{ "{:,.0f}".format(existing_emi) }} (ex.) + ₹{{ "{:,.0f}".format(new_emi) }} (new) = {{ "{:.1f}".format(dti_pct) }}% DTI
+                {% else %}
+                  ₹{{ "{:,.0f}".format(new_emi) }} / mo = {{ "{:.1f}".format(dti_pct) }}% DTI ({{ tr.no_existing_loans }})
+                {% endif %}
+              </span>
+            </div>
+          </div>
+
+          <!-- Education Factor -->
+          <div class="factor-item {% if applicant.get('Education') == 'Graduate' %}factor-positive{% else %}factor-neutral{% endif %}">
+            <div class="factor-icon">
+              <i class="fas fa-graduation-cap"></i>
+            </div>
+            <div>
+              <span class="factor-name">{{ tr.education }}</span>
+              <span class="factor-desc">{{ cat_display.get(applicant.get('Education', 'N/A'), applicant.get('Education', 'N/A')) }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Disclaimer Card -->
+      <div class="glass-card disclaimer-card">
+        <div class="card-header-custom">
+          <div class="header-icon-wrap" style="background: rgba(245, 158, 11, 0.15); color: var(--accent-amber);">
+            <i class="fas fa-triangle-exclamation"></i>
+          </div>
+          <div class="header-text-wrap">
+            <span class="card-title">{{ tr.important_disclaimer }}</span>
+          </div>
+        </div>
+        <p class="disclaimer-text">
+          {{ tr.disclaimer_text | safe }}
+        </p>
+        <ul class="disclaimer-list">
+          <li><i class="fas fa-circle-dot"></i> {{ tr.disclaimer_1 }}</li>
+          <li><i class="fas fa-circle-dot"></i> {{ tr.disclaimer_2 }}</li>
+          <li><i class="fas fa-circle-dot"></i> {{ tr.disclaimer_3 }}</li>
+          <li><i class="fas fa-circle-dot"></i> {{ tr.disclaimer_4 }}</li>
+        </ul>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="result-actions">
+        <a href="{{ url_for('index', lang=lang) }}" class="btn-back">
+          <i class="fas fa-arrow-left"></i>
+          <span>{{ tr.try_another }}</span>
+        </a>
+        <button type="button" data-action="print" class="btn-print">
+          <i class="fas fa-print"></i>
+          <span>{{ tr.print_result }}</span>
+        </button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- 5. REJECTION ANALYSIS & IMPROVEMENT ROADMAP                    -->
+  <!-- ============================================================== -->
+  {% if rejection_analysis %}
+  <div class="rejection-analysis" id="rejection-analysis">
+    
+    <div class="rejection-header">
+      <div class="rejection-header-icon">
+        <i class="fas fa-magnifying-glass-chart"></i>
+      </div>
+      <div>
+        <h2 class="rejection-header-title">{{ tr.rejection_title }}</h2>
+        <p class="rejection-header-sub">{{ tr.rejection_subtitle }}</p>
+      </div>
+    </div>
+
+    <!-- Eligibility Score Bar -->
+    <div class="glass-card improvement-score-card">
+      <div class="improvement-score-top">
+        <div>
+          <div class="improvement-score-label">{{ tr.eligibility_score }}</div>
+          <div class="improvement-score-sub">{{ tr.score_based_on }}</div>
+        </div>
+        <div class="improvement-score-value" id="rej-score-value">0 / 100</div>
+      </div>
+      <div class="improvement-bar-track">
+        <div class="improvement-bar-fill" id="rej-score-bar"
+             style="width: 0%"
+             data-target="{{ rejection_analysis.score }}"></div>
+      </div>
+      <div class="improvement-score-hint">
+        <i class="fas fa-circle-info"></i>
+        <span>{{ tr.score_hint }}</span>
+      </div>
+    </div>
+
+    {% if rejection_analysis.quick_fixes %}
+    <!-- Quick Fix Action Cards -->
+    <div class="glass-card quick-fix-card">
+      <div class="card-header-custom">
+        <div class="header-icon-wrap" style="background: rgba(245, 158, 11, 0.15); color: var(--accent-amber);">
+          <i class="fas fa-bolt"></i>
+        </div>
+        <div class="header-text-wrap">
+          <span class="card-title">{{ tr.quick_fix_title }}</span>
+          <span class="card-subtitle-micro">Highest-Leverage Single Interventions</span>
+        </div>
+      </div>
+      <p class="quick-fix-intro">
+        {{ tr.quick_fix_intro | safe }}
+      </p>
+      <div class="quick-fix-list">
+        {% for fix in rejection_analysis.quick_fixes %}
+        <div class="quick-fix-item priority-qf-{{ fix.priority }}">
+          <div class="quick-fix-num">{{ loop.index }}</div>
+          <div class="quick-fix-body">
+            <div class="quick-fix-label">{{ fix.label }}</div>
+            <div class="quick-fix-action"><i class="fas fa-arrow-right"></i> {{ fix.action }}</div>
+            <div class="quick-fix-impact">
+              <i class="fas fa-chart-line"></i>
+              <span>{{ tr.impact_label }} {{ fix.impact }}</span>
+            </div>
+          </div>
+          <span class="quick-fix-badge priority-badge-{{ fix.priority }}">
+            {% if fix.priority == 'critical' %}{{ tr.must_do }}
+            {% elif fix.priority == 'high' %}{{ tr.high_impact }}
+            {% else %}{{ tr.recommended }}{% endif %}
+          </span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="rejection-grid">
+      <!-- Why Rejected -->
+      <div class="glass-card rejection-reasons-card">
+        <div class="card-header-custom">
+          <div class="header-icon-wrap" style="background: rgba(239, 68, 68, 0.15); color: var(--accent-red);">
+            <i class="fas fa-triangle-exclamation"></i>
+          </div>
+          <div class="header-text-wrap">
+            <span class="card-title">{{ tr.why_rejected }}</span>
+            <span class="card-subtitle-micro">Diagnostic Flags</span>
+          </div>
+        </div>
+        <div class="rejection-reason-list">
+          {% for reason in rejection_analysis.reasons %}
+          <div class="rejection-reason-item severity-{{ reason.severity }}">
+            <div class="rejection-reason-icon">
+              <i class="fas {{ reason.icon }}"></i>
+            </div>
+            <div class="rejection-reason-body">
+              <div class="rejection-reason-top">
+                <span class="rejection-reason-title">{{ reason.title }}</span>
+                <span class="severity-badge severity-badge-{{ reason.severity }}">
+                  {{ reason.severity | capitalize }}
+                </span>
+              </div>
+              <p class="rejection-reason-detail">{{ reason.detail }}</p>
+              
+              {% if reason.current_value is not none and reason.target_value is not none and reason.unit %}
+              <div class="reason-target-bar-wrap">
+                <div class="reason-target-labels">
+                  <span class="reason-target-current">
+                    {{ tr.current }} <strong>
+                      {% if reason.unit in ['% DTI', '× annual income'] %}
+                        {{ reason.current_value }}{{ reason.unit.replace(' DTI','').replace(' annual income','') }}
+                      {% elif reason.unit in ['₹ disposable', '₹/month', '₹ co-applicant income'] %}
+                        ₹{{ "{:,}".format(reason.current_value | int) }}
+                      {% else %}
+                        {{ reason.current_value }}
+                      {% endif %}
+                    </strong>
+                  </span>
+                  <span class="reason-target-goal">
+                    {{ tr.target }} <strong>
+                      {% if reason.unit in ['% DTI', '× annual income'] %}
+                        {{ reason.target_value }}{{ reason.unit.replace(' DTI','').replace(' annual income','') }}
+                      {% elif reason.unit in ['₹ disposable', '₹/month', '₹ co-applicant income'] %}
+                        ₹{{ "{:,}".format(reason.target_value | int) }}
+                      {% elif reason.unit == 'credit history' %}
+                        {{ tr.established }}
+                      {% else %}
+                        {{ reason.target_value }}
+                      {% endif %}
+                    </strong>
+                  </span>
+                </div>
+                
+                {% set cur = reason.current_value | float if reason.current_value is not none else 0 %}
+                {% set tgt = reason.target_value | float if reason.target_value is not none else 0 %}
+                {% if reason.unit in ['% DTI', '× annual income', 'active loans'] %}
+                  {% set fill = [[0, [(tgt / cur * 100) if cur > 0 else 0] | min] | max, 100] | min %}
+                {% elif reason.unit == 'credit history' %}
+                  {% set fill = 10 %}
+                {% else %}
+                  {% set fill = [[0, [(cur / tgt * 100) if tgt > 0 else 0] | min] | max, 95] | min %}
+                {% endif %}
+                <div class="reason-target-bar-track">
+                  <div class="reason-target-bar-fill severity-fill-{{ reason.severity }}"
+                       style="width: {{ fill | round | int }}%"></div>
+                </div>
+              </div>
+              {% endif %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- Steps to Improve -->
+      <div class="glass-card rejection-steps-card">
+        <div class="card-header-custom">
+          <div class="header-icon-wrap" style="background: rgba(16, 185, 129, 0.15); color: var(--accent-green);">
+            <i class="fas fa-road"></i>
+          </div>
+          <div class="header-text-wrap">
+            <span class="card-title">{{ tr.steps_to_improve }}</span>
+            <span class="card-subtitle-micro">Actionable Roadmap</span>
+          </div>
+        </div>
+        <div class="rejection-step-list">
+          {% for step in rejection_analysis.steps %}
+          <div class="rejection-step-item">
+            <div class="rejection-step-num priority-{{ step.priority }}">
+              {{ loop.index }}
+            </div>
+            <div class="rejection-step-body">
+              <div class="rejection-step-top">
+                <i class="fas {{ step.icon }} rejection-step-icon priority-icon-{{ step.priority }}"></i>
+                <span class="rejection-step-title">{{ step.title }}</span>
+                <span class="priority-badge priority-badge-{{ step.priority }}">
+                  {% if step.priority == 'critical' %}{{ tr.must_do }}
+                  {% elif step.priority == 'high' %}{{ tr.high_priority }}
+                  {% elif step.priority == 'medium' %}{{ tr.recommended }}
+                  {% else %}{{ tr.optional }}{% endif %}
+                </span>
+              </div>
+              <p class="rejection-step-detail">{{ step.detail }}</p>
+              {% if step.what_if %}
+              <div class="what-if-callout">
+                <i class="fas fa-wand-magic-sparkles"></i>
+                <span>{{ step.what_if }}</span>
+              </div>
+              {% endif %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+
+        <div class="rejection-footer-note">
+          <i class="fas fa-clock-rotate-left"></i>
+          <span>{{ tr.reapply_note | safe }}</span>
+        </div>
+      </div>
+    </div>
+
+  </div>
+  {% endif %}
+
+  <!-- Confetti Canvas for approvals -->
+  {% if result.raw_prediction == 1 %}
+  <canvas id="confetti-canvas" style="position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:9999;"></canvas>
+  <script nonce="{{ csp_nonce }}">window.__LOAN_APPROVED = true;</script>
+  {% else %}
+  <script nonce="{{ csp_nonce }}">window.__LOAN_APPROVED = false;</script>
+  {% endif %}
+
+</div>
+
+<script nonce="{{ csp_nonce }}">
+  window.__LOAN_PROBABILITY = {{ result.probability if result.probability is not none else 'null' }};
+  window.__BASE_APPLICANT = {{ applicant | tojson }};
+  window.__LOAN_TYPE_CONFIG = {{ loan_type_config | tojson }};
+
+  // Rejection improvement score animation
+  document.addEventListener('DOMContentLoaded', function () {
+    var bar   = document.getElementById('rej-score-bar');
+    var label = document.getElementById('rej-score-value');
+    if (!bar) return;
+    var target = parseFloat(bar.getAttribute('data-target') || '0');
+    setTimeout(function () {
+      bar.style.transition = 'width 1.4s cubic-bezier(0.4, 0, 0.2, 1)';
+      bar.style.width = target + '%';
+      var start = performance.now();
+      var dur = 1400;
+      function tick(now) {
+        var p = Math.min((now - start) / dur, 1);
+        var v = Math.round(target * (1 - Math.pow(1 - p, 3)));
+        if (label) label.textContent = v + ' / 100';
+        if (p < 1) requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    }, 500);
+  });
+</script>
+
+{% endblock %}

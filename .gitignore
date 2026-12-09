@@ -1,43 +1,5 @@
-# Byte-compiled / cache
-__pycache__/
-*.pyc
-*.pyo
-.pytest_cache/
-
-# Virtual environments
-venv/
-venv311/
 .venv/
-env/
-
-# Scratch & temporary testing files
-scratch/
-test_output.txt
-*.zip
-data/processed/
-
-# Environment variables / secrets
+venv/
+__pycache__/
+*.py[cod]
 .env
-.env.*
-!.env.example
-
-# OS
-.DS_Store
-Thumbs.db
-
-# IDE
-.vscode/
-.idea/
-
-# Jupyter
-.ipynb_checkpoints/
-
-# Large raw data is intentionally NOT ignored here — data/raw/loan_prediction.csv
-# is a small, public practice dataset and is committed for reproducibility.
-# If your dataset is large or license-restricted, ignore it instead:
-# data/raw/*.csv
-
-# Generated artifacts are versioned in this deliverable for grading purposes.
-# In a normal engineering workflow you would typically ignore these instead:
-# models/*.joblib
-# reports/figures/*.png

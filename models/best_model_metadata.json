@@ -1,44 +1,183 @@
 {
-  "best_model_name": "KNN",
-  "selection_protocol": "5-Fold Stratified Cross-Validation on X_train (scored by F1 with recall_class_0 >= 0.25 gate)",
+  "best_model_name": "HistGradientBoosting",
+  "selection_protocol": "5-Fold Stratified RandomizedSearchCV on X_train (scored by ROC-AUC, selected by CV ROC-AUC & Default PR-AUC with recall_class_0 >= 0.25 gate)",
+  "calibration": {
+    "method": "sigmoid",
+    "cv_folds": 5,
+    "oof_brier_before": 0.164,
+    "oof_brier_after": 0.1605,
+    "oof_roc_auc_calibrated": 0.7593,
+    "oof_pr_auc_default_calibrated": 0.639
+  },
+  "cost_threshold_selection": {
+    "method": "expected_cost_minimization_calibrated_oof",
+    "cost_false_approval": 2.0,
+    "cost_false_rejection": 1.0,
+    "optimal_threshold": 0.44,
+    "min_expected_cost_oof": 0.3849,
+    "expected_cost_at_050_oof": 0.391
+  },
   "prediction_scope": {
-    "dataset": "Analytics Vidhya / Kaggle Loan Prediction Dataset",
-    "scope_description": "Historical retail housing/home loan applications. Other loan types are served via educational document guidelines and underwriting rules; the statistical ML model was trained specifically on home loans.",
+    "dataset_path": "D:\\3rd Sem\\SLAM PROJECT\\loan-approval-prediction\\loan-approval-prediction\\data\\raw\\loan_prediction.csv",
     "total_records": 614,
     "n_train": 491,
     "n_test": 123,
     "positive_class_pct_train": 68.64,
-    "negative_class_pct_train": 31.36,
-    "statistical_limitations": "With a small held-out test split of 123 rows, each single classification outcome represents ~0.813% of test accuracy. 5-fold cross-validation variance across folds is the primary indicator of statistical robustness."
+    "negative_class_pct_train": 31.36
   },
-  "optimal_threshold": 0.7273,
-  "youden_j_score": 0.3989,
+  "optimal_threshold": 0.44,
   "cv_metrics_train": {
-    "cv_f1_mean": 0.8676,
-    "cv_f1_std": 0.0261,
-    "cv_accuracy_oof": 0.7943,
-    "cv_recall_0_oof": 0.3896,
-    "cv_recall_1_oof": 0.9792,
-    "cv_roc_auc_oof": 0.735
+    "cv_f1_mean": 0.8711,
+    "cv_f1_std": 0.0271,
+    "cv_accuracy_oof": 0.7719,
+    "cv_recall_0_oof": 0.474,
+    "cv_precision_0_oof": 0.7019,
+    "cv_recall_1_oof": 0.908,
+    "cv_roc_auc_oof": 0.7727,
+    "cv_pr_auc_oof": 0.857,
+    "cv_pr_auc_default_oof": 0.6605,
+    "cv_brier_oof": 0.164
   },
   "test_metrics_raw": {
-    "accuracy": 0.8537,
-    "balanced_accuracy": 0.7777,
-    "precision": 0.8384,
+    "accuracy": 0.8699,
+    "balanced_accuracy": 0.804,
+    "precision": 0.8557,
     "recall": 0.9765,
-    "f1_score": 0.9022,
-    "macro_f1": 0.8059,
-    "roc_auc": 0.8477,
-    "recall_class_0": 0.5789,
+    "f1_score": 0.9121,
+    "macro_f1": 0.831,
+    "roc_auc": 0.8545,
+    "pr_auc": 0.8806,
+    "pr_auc_default": 0.8148,
+    "brier_score": 0.1229,
+    "expected_cost": 0.2439,
+    "recall_class_0": 0.6316,
     "recall_class_1": 0.9765,
-    "precision_class_0": 0.9167,
-    "precision_class_1": 0.8384,
+    "precision_class_0": 0.9231,
+    "precision_class_1": 0.8557,
     "confusion_matrix": {
-      "tn": 22,
-      "fp": 16,
+      "tn": 24,
+      "fp": 14,
       "fn": 2,
       "tp": 83
     }
+  },
+  "fairness_summary": {
+    "Gender": {
+      "groups": [
+        {
+          "attribute": "Gender",
+          "group": "Female",
+          "count": 25,
+          "positive_rate_eligible": 0.64,
+          "accuracy": 0.84,
+          "tpr_eligible_recall": 0.9286,
+          "fpr": 0.2727,
+          "precision_eligible": 0.8125,
+          "recall_default_class_0": 0.7273,
+          "precision_default_class_0": 0.8889,
+          "roc_auc": 0.974,
+          "pr_auc_default": 0.9687,
+          "tn": 8,
+          "fp": 3,
+          "fn": 1,
+          "tp": 13
+        },
+        {
+          "attribute": "Gender",
+          "group": "Male",
+          "count": 96,
+          "positive_rate_eligible": 0.8229,
+          "accuracy": 0.8854,
+          "tpr_eligible_recall": 0.9857,
+          "fpr": 0.3846,
+          "precision_eligible": 0.8734,
+          "recall_default_class_0": 0.6154,
+          "precision_default_class_0": 0.9412,
+          "roc_auc": 0.8225,
+          "pr_auc_default": 0.767,
+          "tn": 16,
+          "fp": 10,
+          "fn": 1,
+          "tp": 69
+        },
+        {
+          "attribute": "Gender",
+          "group": "Missing",
+          "count": 2,
+          "positive_rate_eligible": 1.0,
+          "accuracy": 0.5,
+          "tpr_eligible_recall": 1.0,
+          "fpr": 1.0,
+          "precision_eligible": 0.5,
+          "recall_default_class_0": 0.0,
+          "precision_default_class_0": null,
+          "roc_auc": 0.0,
+          "pr_auc_default": 0.5,
+          "tn": 0,
+          "fp": 1,
+          "fn": 0,
+          "tp": 1
+        }
+      ],
+      "demographic_parity_difference": 0.36,
+      "disparate_impact_ratio": 0.64,
+      "passes_four_fifths_rule": false,
+      "equal_opportunity_difference": 0.0714,
+      "fpr_difference": 0.7273,
+      "equalized_odds_difference": 0.7273,
+      "predictive_parity_difference": 0.3734
+    },
+    "Married": {
+      "groups": [
+        {
+          "attribute": "Married",
+          "group": "No",
+          "count": 44,
+          "positive_rate_eligible": 0.6818,
+          "accuracy": 0.7955,
+          "tpr_eligible_recall": 0.92,
+          "fpr": 0.3684,
+          "precision_eligible": 0.7667,
+          "recall_default_class_0": 0.6316,
+          "precision_default_class_0": 0.8571,
+          "roc_auc": 0.8484,
+          "pr_auc_default": 0.8272,
+          "tn": 12,
+          "fp": 7,
+          "fn": 2,
+          "tp": 23
+        },
+        {
+          "attribute": "Married",
+          "group": "Yes",
+          "count": 79,
+          "positive_rate_eligible": 0.8481,
+          "accuracy": 0.9114,
+          "tpr_eligible_recall": 1.0,
+          "fpr": 0.3684,
+          "precision_eligible": 0.8955,
+          "recall_default_class_0": 0.6316,
+          "precision_default_class_0": 1.0,
+          "roc_auc": 0.8307,
+          "pr_auc_default": 0.8306,
+          "tn": 12,
+          "fp": 7,
+          "fn": 0,
+          "tp": 60
+        }
+      ],
+      "demographic_parity_difference": 0.1663,
+      "disparate_impact_ratio": 0.8039,
+      "passes_four_fifths_rule": true,
+      "equal_opportunity_difference": 0.08,
+      "fpr_difference": 0.0,
+      "equalized_odds_difference": 0.08,
+      "predictive_parity_difference": 0.1289
+    }
+  },
+  "fairness_reports": {
+    "csv": "D:\\3rd Sem\\SLAM PROJECT\\loan-approval-prediction\\loan-approval-prediction\\reports\\fairness_metrics.csv",
+    "json": "D:\\3rd Sem\\SLAM PROJECT\\loan-approval-prediction\\loan-approval-prediction\\reports\\fairness_report.json"
   },
   "feature_columns": [
     "ApplicantIncome",
@@ -54,11 +193,14 @@
     "Property_Area"
   ],
   "best_hyperparameters": {
-    "metric": "euclidean",
-    "n_neighbors": 11,
-    "weights": "uniform"
+    "min_samples_leaf": 20,
+    "max_leaf_nodes": 15,
+    "max_iter": 200,
+    "learning_rate": 0.02,
+    "l2_regularization": 1.0
   },
   "random_state": 42,
   "test_size": 0.2,
-  "trained_at_unix": 1795957383.0616746
+  "model_sha256": "8d30456e812f02cfd76ed5ee06c02b409b58999d09939c8ff19bee4b7aef3da5",
+  "trained_at_unix": 1798522681.207349
 }

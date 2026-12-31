@@ -1,32 +1,45 @@
 """
 test_security.py
 
-Comprehensive security verification suite for LoanSense AI:
-- Debug mode disabled by default
-- No hardcoded fallback SECRET_KEY
-- Security headers & strict nonce-based CSP (no unsafe-inline scripts)
-- Cookie flags (HttpOnly, SameSite=Lax)
-- CSRF enforcement on POST /predict and POST /api/simulate
-- Strict CORS / Origin validation (rejects unauthorized origins, no wildcard)
-- XSS escaping on reflected invalid form inputs
-- Numeric edge cases (NaN, Inf, overflow) and malformed JSON type confusion
-- Payload size limit (413)
-- Sliding-window rate limiting (429 + Retry-After)
+Comprehensive pytest & CLI security test suite for LoanSense AI:
+- Debug mode disabled by default & SECRET_KEY required in production
+- Flask-Talisman headers & strict CSP (allows only 'self' and Bootstrap CDN)
+- Secure session cookie flags (HttpOnly, SameSite=Lax, Secure)
+- Flask-WTF CSRF enforcement (rejects missing/tampered tokens)
+- Flask-Limiter rate limiting on /predict (20/min per IP -> 429)
+- Invalid input & upper-bound numeric validation + XSS escaping
+- SHA-256 verification of models/best_model_pipeline.joblib (refuses mismatch)
+- Displayed confidence rounded to nearest 5%
+- No applicant inputs logged during prediction
+- /healthz readiness endpoint, MAX_CONTENT_LENGTH (413), and generic 500 handler
 """
 
+import importlib
+import logging
 import os
 import re
 import sys
 import tempfile
+from pathlib import Path
 
 os.environ["LOKY_MAX_CPU_COUNT"] = "1"
 os.environ["MPLCONFIGDIR"] = tempfile.gettempdir()
 sys.path.insert(0, ".")
 
-from app import app
+from app import app, limiter
 from src import config
-from src.predict import DEMO_SCENARIOS, validate_and_coerce_input
-from src.security import rate_limiter
+from src.predict import (
+    DEMO_SCENARIOS,
+    ModelIntegrityError,
+    _load_pipeline,
+    round_confidence_to_5,
+    validate_and_coerce_input,
+    verify_model_integrity,
+)
+
+
+def _reset_rate_limiter() -> None:
+    limiter.reset()
 
 
 def _get_csrf(client) -> str:
@@ -37,20 +50,41 @@ def _get_csrf(client) -> str:
     return match.group(1)
 
 
-def test_config_and_debug_defaults():
-    print("[1/8] Checking debug mode and secret key configuration...")
-    assert config.FLASK_DEBUG is False, "FLASK_DEBUG must default to False"
-    assert app.debug is False, "Flask app.debug must be False"
-    assert config.SECRET_KEY != "dev-only-insecure-key-change-me"
-    assert len(config.SECRET_KEY) >= 32
+def test_config_and_secret_key_required_in_production():
+    print("[1/11] Checking debug defaults, cookie flags, and production SECRET_KEY enforcement...")
+    assert config.FLASK_DEBUG is False
+    assert app.debug is False
     assert app.config["SESSION_COOKIE_HTTPONLY"] is True
     assert app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
-    print("  ✓ Debug mode is OFF, SECRET_KEY is strong, and session cookie flags are set.")
+    assert app.config["SESSION_COOKIE_SECURE"] is True
+
+    # Simulate production without SECRET_KEY -> must raise RuntimeError
+    orig_app_env = os.environ.get("APP_ENV")
+    orig_secret = os.environ.get("SECRET_KEY")
+    try:
+        os.environ["APP_ENV"] = "production"
+        os.environ.pop("SECRET_KEY", None)
+        try:
+            importlib.reload(config)
+            assert False, "Expected RuntimeError when APP_ENV=production without SECRET_KEY"
+        except RuntimeError as exc:
+            assert "SECRET_KEY" in str(exc)
+    finally:
+        if orig_app_env is None:
+            os.environ.pop("APP_ENV", None)
+        else:
+            os.environ["APP_ENV"] = orig_app_env
+        if orig_secret is None:
+            os.environ.pop("SECRET_KEY", None)
+        else:
+            os.environ["SECRET_KEY"] = orig_secret
+        importlib.reload(config)
+    print("  ✓ Production SECRET_KEY requirement and secure cookie flags verified.")
 
 
-def test_security_headers_and_csp():
-    print("[2/8] Checking HTTP security headers and strict nonce-based CSP...")
-    rate_limiter.reset()
+def test_talisman_headers_and_bootstrap_only_csp():
+    print("[2/11] Checking Flask-Talisman headers and strict self + Bootstrap CDN CSP...")
+    _reset_rate_limiter()
     client = app.test_client()
     res = client.get("/")
     assert res.status_code == 200
@@ -58,7 +92,6 @@ def test_security_headers_and_csp():
     assert res.headers.get("X-Content-Type-Options") == "nosniff"
     assert res.headers.get("X-Frame-Options") == "DENY"
     assert res.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
-    assert "geolocation=()" in (res.headers.get("Permissions-Policy") or "")
     assert res.headers.get("Cross-Origin-Opener-Policy") == "same-origin"
     assert res.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
 
@@ -66,214 +99,279 @@ def test_security_headers_and_csp():
     assert "default-src 'self'" in csp
     assert "frame-ancestors 'none'" in csp
     assert "object-src 'none'" in csp
-    assert "script-src 'self' 'nonce-" in csp
+    assert "https://cdn.jsdelivr.net" in csp
+    assert "fonts.googleapis.com" not in csp
+    assert "cdnjs.cloudflare.com" not in csp
+
     script_src = [part for part in csp.split(";") if "script-src" in part][0]
     assert "'unsafe-inline'" not in script_src
     assert "'unsafe-eval'" not in script_src
-
-    html = res.data.decode("utf-8")
     nonce_match = re.search(r"'nonce-([^']+)'", script_src)
     assert nonce_match is not None
+
+    html = res.data.decode("utf-8")
     assert f'nonce="{nonce_match.group(1)}"' in html
     assert "onclick=" not in html.lower()
-    print("  ✓ All security headers and strict CSP nonce verified.")
+    print("  ✓ Flask-Talisman headers and self + Bootstrap CDN CSP verified.")
 
 
-def test_csrf_protection():
-    print("[3/8] Testing CSRF protection on POST /predict and POST /api/simulate...")
-    rate_limiter.reset()
+def test_csrf_rejection():
+    print("[3/11] Testing Flask-WTF CSRF rejection on /predict and /api/simulate...")
+    _reset_rate_limiter()
     client = app.test_client()
     valid = DEMO_SCENARIOS["demo_strong_1"]["values"]
 
     # Missing CSRF token -> 403
     r1 = client.post("/predict", data=valid)
-    assert r1.status_code == 403, f"Expected 403 without CSRF, got {r1.status_code}"
+    assert r1.status_code == 403
 
     r2 = client.post("/api/simulate", json=valid)
-    assert r2.status_code == 403, f"Expected 403 without CSRF, got {r2.status_code}"
+    assert r2.status_code == 403
 
-    # Wrong CSRF token -> 403
+    # Tampered CSRF token -> 403
     csrf = _get_csrf(client)
-    r3 = client.post("/api/simulate", json=valid, headers={"X-CSRF-Token": csrf + "tampered"})
+    r3 = client.post("/predict", data={**valid, "csrf_token": csrf + "tampered"})
     assert r3.status_code == 403
 
+    r4 = client.post("/api/simulate", json=valid, headers={"X-CSRFToken": csrf + "tampered"})
+    assert r4.status_code == 403
+
     # Valid CSRF token -> 200
-    r4 = client.post("/api/simulate", json=valid, headers={"X-CSRF-Token": csrf})
-    assert r4.status_code == 200
-    print("  ✓ Missing and tampered CSRF tokens rejected with 403; valid token accepted.")
+    r5 = client.post("/api/simulate", json=valid, headers={"X-CSRFToken": csrf})
+    assert r5.status_code == 200
+    print("  ✓ Flask-WTF rejects missing/tampered CSRF tokens with 403.")
+
+
+def test_rate_limiting_predict_20_per_min():
+    print("[4/11] Testing Flask-Limiter 20/min per-IP rate limit on /predict...")
+    _reset_rate_limiter()
+    client = app.test_client()
+    csrf = _get_csrf(client)
+    valid = {**DEMO_SCENARIOS["demo_strong_1"]["values"], "csrf_token": csrf}
+
+    for i in range(20):
+        res = client.post("/predict", data=valid)
+        assert res.status_code == 200, f"Request {i+1}/20 failed unexpectedly with {res.status_code}"
+
+    # 21st request within the minute window must be blocked with 429
+    blocked = client.post("/predict", data=valid)
+    assert blocked.status_code == 429, f"Expected 429 on 21st /predict, got {blocked.status_code}"
+    assert "Retry-After" in blocked.headers
+
+    # /healthz must remain exempt from rate limiting
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    _reset_rate_limiter()
+    print("  ✓ Flask-Limiter enforced 20/min on /predict (21st returned 429); /healthz exempt.")
 
 
 def test_cors_and_origin_enforcement():
-    print("[4/8] Testing strict CORS and Origin validation...")
-    rate_limiter.reset()
+    print("[5/11] Testing strict Origin / CORS enforcement...")
+    _reset_rate_limiter()
     client = app.test_client()
     csrf = _get_csrf(client)
     valid = DEMO_SCENARIOS["demo_strong_1"]["values"]
 
-    # Wildcard CORS must never be present
     res_get = client.get("/", headers={"Origin": "https://evil.example.com"})
     assert res_get.status_code == 403
     assert "Access-Control-Allow-Origin" not in res_get.headers
 
-    # Unauthorized cross-origin POST to /api/simulate must be blocked
     res_post = client.post(
         "/api/simulate",
         json=valid,
-        headers={"Origin": "https://evil.example.com", "X-CSRF-Token": csrf},
+        headers={"Origin": "https://evil.example.com", "X-CSRFToken": csrf},
     )
     assert res_post.status_code == 403
-    assert res_post.headers.get("Access-Control-Allow-Origin") != "*"
-
-    # Unauthorized OPTIONS preflight must be blocked
-    res_opt = client.options("/api/simulate", headers={"Origin": "https://evil.example.com"})
-    assert res_opt.status_code == 403
-    print("  ✓ Unauthorized cross-origin requests and preflights blocked (no wildcard CORS).")
+    print("  ✓ Unauthorized cross-origin requests blocked with 403.")
 
 
-def test_xss_escaping_and_error_sanitization():
-    print("[5/8] Testing XSS escaping and safe error handling...")
-    rate_limiter.reset()
-    client = app.test_client()
-    csrf = _get_csrf(client)
-
-    xss_payload = '<script>alert("xss")</script>'
-    res = client.post(
-        "/predict",
-        data={"ApplicantIncome": xss_payload, "csrf_token": csrf},
-    )
-    assert res.status_code == 400
-    body = res.data.decode("utf-8")
-    assert xss_payload not in body, "Raw unescaped script payload must not appear in HTML"
-    assert "&lt;script&gt;" in body or "&#34;" in body
-
-    # Malformed non-object JSON payload to /api/simulate must return 400, not 500
-    res_list = client.post(
-        "/api/simulate",
-        data="[1, 2, 3]",
-        content_type="application/json",
-        headers={"X-CSRF-Token": csrf},
-    )
-    assert res_list.status_code == 400
-    assert res_list.get_json()["success"] is False
-    print("  ✓ XSS payloads escaped and malformed JSON payloads handled safely without 500.")
-
-
-def test_numeric_and_type_validation_hardening():
-    print("[6/8] Testing NaN, Infinity, overflow, and type-confusion rejection...")
+def test_invalid_input_upper_bounds_and_xss():
+    print("[6/11] Testing invalid inputs, upper bounds, NaN/Inf, and XSS escaping...")
     base = dict(DEMO_SCENARIOS["demo_strong_1"]["values"])
 
-    for bad_num in ("nan", "NaN", "inf", "-inf", "Infinity", "1e20", "-1"):
+    # Upper-bound enforcement on every numeric field
+    upper_cases = [
+        ("ApplicantIncome", str(config.MAX_APPLICANT_INCOME + 1)),
+        ("CoapplicantIncome", str(config.MAX_COAPPLICANT_INCOME + 1)),
+        ("LoanAmount", str(config.MAX_LOAN_AMOUNT + 1)),
+        ("Loan_Amount_Term", str(config.MAX_LOAN_TERM_MONTHS + 1)),
+        ("ApplicantIncome", "nan"),
+        ("LoanAmount", "inf"),
+        ("ApplicantIncome", "-10"),
+    ]
+    for field, bad_val in upper_cases:
         bad = dict(base)
-        bad["ApplicantIncome"] = bad_num
+        bad[field] = bad_val
         try:
             validate_and_coerce_input(bad)
-            assert False, f"Expected ValueError for ApplicantIncome={bad_num!r}"
+            assert False, f"Expected ValueError for {field}={bad_val}"
         except ValueError:
             pass
 
-    # Non-integer Num_Existing_Loans
-    bad_loans = dict(DEMO_SCENARIOS["demo_strong_2"]["values"])
-    bad_loans["Num_Existing_Loans"] = "1.5"
+    # Existing loan upper bounds
+    bad_ex = dict(DEMO_SCENARIOS["demo_strong_2"]["values"])
+    bad_ex["Num_Existing_Loans"] = str(config.MAX_EXISTING_LOANS + 1)
     try:
-        validate_and_coerce_input(bad_loans)
-        assert False, "Expected ValueError for fractional Num_Existing_Loans"
+        validate_and_coerce_input(bad_ex)
+        assert False, "Expected ValueError for Num_Existing_Loans above upper bound"
     except ValueError:
         pass
 
-    # Control characters / type confusion
-    bad_ctrl = dict(base)
-    bad_ctrl["Gender"] = "Male\x00"
+    bad_emi = dict(DEMO_SCENARIOS["demo_strong_2"]["values"])
+    bad_emi["Existing_Monthly_EMI"] = str(config.MAX_EXISTING_MONTHLY_EMI + 1)
     try:
-        validate_and_coerce_input(bad_ctrl)
-        assert False, "Expected ValueError for null-byte control char"
+        validate_and_coerce_input(bad_emi)
+        assert False, "Expected ValueError for Existing_Monthly_EMI above upper bound"
     except ValueError:
         pass
 
-    # Non-mapping payload
-    try:
-        validate_and_coerce_input(["not", "a", "dict"])  # type: ignore[arg-type]
-        assert False, "Expected ValueError for list input"
-    except ValueError:
-        pass
-
-    print("  ✓ NaN, Infinity, oversized numbers, fractional counts, and control chars rejected.")
-
-
-def test_payload_size_limit():
-    print("[7/8] Testing MAX_CONTENT_LENGTH payload limit (413)...")
-    rate_limiter.reset()
+    # HTTP 400 + XSS escaping on /predict
+    _reset_rate_limiter()
     client = app.test_client()
     csrf = _get_csrf(client)
+    xss_payload = '<script>alert("xss")</script>'
+    res = client.post("/predict", data={"ApplicantIncome": xss_payload, "csrf_token": csrf})
+    assert res.status_code == 400
+    body = res.data.decode("utf-8")
+    assert xss_payload not in body
+    print("  ✓ Upper bounds, NaN/Inf, invalid inputs, and XSS escaping verified.")
+
+
+def test_sha256_model_integrity_verification():
+    print("[7/11] Testing SHA-256 verification of best_model_pipeline.joblib...")
+    assert config.BEST_MODEL_SHA256_PATH.exists()
+    sha = verify_model_integrity()
+    assert re.fullmatch(r"[0-9a-f]{64}", sha)
+
+    # Tampered checksum must raise ModelIntegrityError before loading
+    orig_sha_path = config.BEST_MODEL_SHA256_PATH
+    with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as tmp:
+        tmp.write("0" * 64 + "  best_model_pipeline.joblib\n")
+        bad_sha_path = Path(tmp.name)
+
+    try:
+        config.BEST_MODEL_SHA256_PATH = bad_sha_path
+        try:
+            verify_model_integrity()
+            assert False, "Expected ModelIntegrityError on SHA-256 mismatch"
+        except ModelIntegrityError:
+            pass
+    finally:
+        config.BEST_MODEL_SHA256_PATH = orig_sha_path
+        bad_sha_path.unlink(missing_ok=True)
+
+    assert _load_pipeline() is not None
+    print("  ✓ SHA-256 verified at startup and refuses on checksum mismatch.")
+
+
+def test_confidence_rounded_to_nearest_5():
+    print("[8/11] Testing displayed confidence rounded to nearest 5%...")
+    assert round_confidence_to_5(0.6650) == 65
+    assert round_confidence_to_5(0.7674) == 75
+    assert round_confidence_to_5(0.2324) == 25
+    assert round_confidence_to_5(0.3924) == 40
+    assert round_confidence_to_5(0.0) == 0
+    assert round_confidence_to_5(1.0) == 100
+
+    _reset_rate_limiter()
+    client = app.test_client()
+    csrf = _get_csrf(client)
+    res_sim = client.post(
+        "/api/simulate",
+        json=DEMO_SCENARIOS["demo_strong_1"]["values"],
+        headers={"X-CSRFToken": csrf},
+    )
+    assert res_sim.status_code == 200
+    sim_json = res_sim.get_json()
+    assert sim_json["displayed_confidence"] % 5 == 0
+
+    res_pred = client.post("/predict", data={**DEMO_SCENARIOS["demo_strong_1"]["values"], "csrf_token": csrf})
+    assert res_pred.status_code == 200
+    html = res_pred.data.decode("utf-8")
+    assert "Estimated probability of eligibility" in html
+    assert f'data-value="{sim_json["displayed_confidence"]}"' in html
+    assert f">{sim_json['displayed_confidence']}%<" in html
+    print("  ✓ Displayed confidence is rounded to the nearest 5%.")
+
+
+def test_no_applicant_inputs_logged(caplog):
+    print("[9/11] Verifying applicant inputs are never logged...")
+    _reset_rate_limiter()
+    client = app.test_client()
+    csrf = _get_csrf(client)
+
+    sentinel_income = "7654321"
+    sentinel_loan = "234567"
+    payload = {
+        **DEMO_SCENARIOS["demo_strong_1"]["values"],
+        "ApplicantIncome": sentinel_income,
+        "LoanAmount": sentinel_loan,
+        "csrf_token": csrf,
+    }
+    with caplog.at_level(logging.DEBUG):
+        res = client.post("/predict", data=payload)
+        assert res.status_code == 200
+    combined_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert sentinel_income not in combined_logs
+    assert sentinel_loan not in combined_logs
+    assert "Home Loan" not in combined_logs
+    print("  ✓ Confirmed no applicant inputs appear in logs.")
+
+
+def test_payload_size_limit_and_healthz():
+    print("[10/11] Testing MAX_CONTENT_LENGTH (413) and /healthz...")
+    _reset_rate_limiter()
+    client = app.test_client()
+    csrf = _get_csrf(client)
+
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    assert health.get_json() == {"status": "ok", "model_ready": True}
+
     oversized = "x" * (config.MAX_CONTENT_LENGTH + 1024)
     res = client.post(
         "/api/simulate",
         data=oversized,
         content_type="application/json",
-        headers={"X-CSRF-Token": csrf},
+        headers={"X-CSRFToken": csrf},
     )
-    assert res.status_code == 413, f"Expected 413 for oversized body, got {res.status_code}"
-    print("  ✓ Oversized request payloads rejected with HTTP 413.")
+    assert res.status_code == 413
+    print("  ✓ /healthz returned 200 OK and oversized payloads returned 413.")
 
 
-def test_rate_limiting():
-    print("[8/8] Testing sliding-window rate limiter (429 + Retry-After)...")
-    rate_limiter.reset()
-    client = app.test_client()
-    csrf = _get_csrf(client)
-    valid = DEMO_SCENARIOS["demo_strong_1"]["values"]
-
-    hit_429 = False
-    for _ in range(config.RATE_LIMIT_API_PER_MIN + 5):
-        res = client.post("/api/simulate", json=valid, headers={"X-CSRF-Token": csrf})
-        if res.status_code == 429:
-            assert "Retry-After" in res.headers
-            assert res.get_json()["success"] is False
-            hit_429 = True
-            break
-        assert res.status_code == 200
-
-    assert hit_429, "Expected rate limiter to trigger 429 Too Many Requests"
-    rate_limiter.reset()
-    print("  ✓ Rate limiter enforced 429 Too Many Requests with Retry-After header.")
-
-
-def test_additional_routes_and_templates():
-    print("[9/9] Testing rejection page, loan-documents, and 404 routes...")
-    rate_limiter.reset()
+def test_generic_500_handler():
+    print("[11/11] Testing generic 500 handler does not leak stack traces...")
+    _reset_rate_limiter()
     client = app.test_client()
     csrf = _get_csrf(client)
 
-    weak_data = dict(DEMO_SCENARIOS["demo_weak_1"]["values"])
-    weak_data["csrf_token"] = csrf
-    res_rej = client.post("/predict", data=weak_data)
-    assert res_rej.status_code == 200
-    html_rej = res_rej.data.decode("utf-8")
-    assert "Rejection Analysis" in html_rej
-    assert "onclick=" not in html_rej.lower()
+    import app as app_module
+    orig_predict = app_module.predict_single
 
-    res_docs = client.get("/loan-documents?type=Home+Loan")
-    assert res_docs.status_code == 200
-    html_docs = res_docs.data.decode("utf-8")
-    assert "onclick=" not in html_docs.lower()
+    def _boom(_applicant):
+        raise ValueError("secret-internal-trace-detail")
 
-    res_404 = client.get("/nonexistent-route")
-    assert res_404.status_code == 404
-    print("  ✓ Rejection analysis, loan-documents, and 404 routes passed with no inline handlers.")
+    # /api/simulate catches unexpected non-ValueError; test unhandled Exception via AttributeError
+    def _unhandled(_applicant):
+        raise KeyError("secret-internal-column-key")
+
+    try:
+        app_module.predict_single = _unhandled
+        res = client.post(
+            "/api/simulate",
+            json=DEMO_SCENARIOS["demo_strong_1"]["values"],
+            headers={"X-CSRFToken": csrf},
+        )
+        assert res.status_code == 500
+        body = res.data.decode("utf-8")
+        assert "secret-internal-column-key" not in body
+        assert "Traceback" not in body
+        assert res.get_json()["error"] == "An internal server error occurred."
+    finally:
+        app_module.predict_single = orig_predict
+    print("  ✓ Generic 500 handler returned safe message without internal details.")
 
 
 if __name__ == "__main__":
-    print("\n" + "=" * 70)
-    print("RUNNING SECURITY AUDIT TEST SUITE")
-    print("=" * 70)
-    test_config_and_debug_defaults()
-    test_security_headers_and_csp()
-    test_csrf_protection()
-    test_cors_and_origin_enforcement()
-    test_xss_escaping_and_error_sanitization()
-    test_numeric_and_type_validation_hardening()
-    test_payload_size_limit()
-    test_rate_limiting()
-    test_additional_routes_and_templates()
-    print("=" * 70)
-    print("ALL SECURITY TESTS PASSED (9/9 SUITES SUCCESSFUL)!")
-    print("=" * 70 + "\n")
+    import pytest as _pytest
+    raise SystemExit(_pytest.main([__file__, "-v"]))

@@ -269,13 +269,16 @@ def build_preprocessor() -> Pipeline:
 
     categorical_transformer = Pipeline(steps=[
         ("imputer", SimpleImputer(strategy="most_frequent")),
-        ("onehot", OneHotEncoder(handle_unknown="ignore")),
+        ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
     ])
 
-    column_transformer = ColumnTransformer(transformers=[
-        ("numeric",     numeric_transformer,     all_numeric),
-        ("categorical", categorical_transformer, config.CATEGORICAL_FEATURES),
-    ])
+    column_transformer = ColumnTransformer(
+        transformers=[
+            ("numeric",     numeric_transformer,     all_numeric),
+            ("categorical", categorical_transformer, config.CATEGORICAL_FEATURES),
+        ],
+        sparse_threshold=0.0,
+    )
 
     # Wrap FeatureEngineer + ColumnTransformer in one Pipeline so the caller
     # (train.py) just does Pipeline([("preprocessor", build_preprocessor()),
@@ -284,6 +287,19 @@ def build_preprocessor() -> Pipeline:
         ("feature_engineer", FeatureEngineer()),
         ("column_transform", column_transformer),
     ])
+
+
+def get_transformed_feature_names(preprocessor: Pipeline) -> list[str]:
+    """Return clean feature names produced by the fitted preprocessor Pipeline."""
+    col_tf = preprocessor.named_steps["column_transform"]
+    raw_names = col_tf.get_feature_names_out()
+    clean_names = []
+    for name in raw_names:
+        if "__" in name:
+            clean_names.append(name.split("__", 1)[1])
+        else:
+            clean_names.append(str(name))
+    return clean_names
 
 
 def load_and_clean(path: Path = config.RAW_DATA_PATH) -> pd.DataFrame:

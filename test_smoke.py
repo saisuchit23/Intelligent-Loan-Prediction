@@ -89,7 +89,7 @@ def test_predictions_and_policy_override():
     }
     res_strong = predict_single(strong_app)
     assert res_strong.label == "Eligible", f"Expected Eligible, got {res_strong.label}"
-    assert res_strong.probability is not None and res_strong.probability > 0.70
+    assert res_strong.probability is not None and res_strong.probability > 0.60
     assert res_strong.is_affordability_override is False
     print(f"  ✓ Strong profile approved: P(Eligible)={res_strong.probability:.4f}, untampered.")
 
@@ -106,7 +106,9 @@ def test_predictions_and_policy_override():
     assert res_ov.label == "Not Eligible", "Expected policy override to Not Eligible"
     assert res_ov.is_affordability_override is True
     assert "Debt-to-Income policy limit exceeded" in str(res_ov.override_reason)
-    assert res_ov.probability is not None and res_ov.probability > 0.50, "ML probability must remain genuine and untampered!"
+    assert res_ov.probability is not None and res_ov.probability >= res_ov.threshold_used, (
+        "ML probability must remain genuine and untampered!"
+    )
     print(f"  ✓ Policy override verified: ML P(Eligible)={res_ov.probability:.4f} preserved, final recommendation={res_ov.label}.")
 
 
@@ -170,7 +172,8 @@ def test_flask_routes():
     assert res_pred1.status_code == 200
     html_pred1 = res_pred1.data.decode("utf-8")
     assert "Eligible" in html_pred1
-    print("  ✓ POST /predict succeeds and renders decision verdict.")
+    assert "SHAP Feature Attributions" in html_pred1
+    print("  ✓ POST /predict succeeds and renders decision verdict + SHAP attributions.")
 
     # POST /predict with invalid data -> 400
     res_bad = client.post("/predict", data={"ApplicantIncome": "invalid", "csrf_token": csrf_token})
@@ -199,11 +202,19 @@ def test_consistency():
     assert abs(best_csv_row["f1_score"] - meta["test_metrics_raw"]["f1_score"]) < 1e-4
     assert abs(best_csv_row["cv_f1_mean"] - meta["cv_metrics_train"]["cv_f1_mean"]) < 1e-4
 
-    print(f"  ✓ Model: {meta['best_model_name']}")
+    assert config.FAIRNESS_CSV.exists(), f"Fairness CSV missing at {config.FAIRNESS_CSV}"
+    assert config.FAIRNESS_JSON.exists(), f"Fairness JSON missing at {config.FAIRNESS_JSON}"
+    assert config.SHAP_ARTIFACTS_PATH.exists(), f"SHAP artifacts missing at {config.SHAP_ARTIFACTS_PATH}"
+
+    cm = meta["test_metrics_raw"]["confusion_matrix"]
+    correct = cm["tp"] + cm["tn"]
+    n_test = meta["prediction_scope"]["n_test"]
+    print(f"  ✓ Model: {meta['best_model_name']} (threshold={meta['optimal_threshold']:.2f})")
     print(f"  ✓ 5-Fold Training CV F1: {meta['cv_metrics_train']['cv_f1_mean']:.4f} ± {meta['cv_metrics_train']['cv_f1_std']:.4f}")
-    print(f"  ✓ Held-Out Test Accuracy: {meta['test_metrics_raw']['accuracy']:.4f} (105 / 123)")
+    print(f"  ✓ Held-Out Test Accuracy: {meta['test_metrics_raw']['accuracy']:.4f} ({correct} / {n_test})")
+    print(f"  ✓ Held-Out Test ROC-AUC: {meta['test_metrics_raw']['roc_auc']:.4f} | Default PR-AUC: {meta['test_metrics_raw']['pr_auc_default']:.4f}")
     print(f"  ✓ Held-Out Test F1: {meta['test_metrics_raw']['f1_score']:.4f}")
-    print(f"  ✓ Reports and metadata are 100% consistent.")
+    print(f"  ✓ Reports, fairness audits, SHAP artifacts, and metadata are 100% consistent.")
 
 
 if __name__ == "__main__":

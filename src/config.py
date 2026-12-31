@@ -20,7 +20,9 @@ from pathlib import Path
 BASE_DIR: Path = Path(__file__).resolve().parent.parent
 
 DATA_DIR: Path = BASE_DIR / "data"
-RAW_DATA_PATH: Path = DATA_DIR / "raw" / "loan_prediction.csv"
+RAW_DATA_PATH: Path = Path(
+    os.environ.get("LOAN_DATA_PATH", str(DATA_DIR / "raw" / "loan_prediction.csv"))
+)
 CLEANED_DATA_PATH: Path = DATA_DIR / "processed" / "loan_prediction_cleaned.csv"
 
 # Official Underwriting Benchmark Verification Sources (verified November 2026)
@@ -39,18 +41,40 @@ BENCHMARK_DISCLAIMER: str = (
 MODELS_DIR: Path = BASE_DIR / "models"
 BEST_MODEL_PATH: Path = MODELS_DIR / "best_model_pipeline.joblib"
 BEST_MODEL_META_PATH: Path = MODELS_DIR / "best_model_metadata.json"
+BEST_MODEL_SHA256_PATH: Path = MODELS_DIR / "best_model_pipeline.sha256"
+SHAP_ARTIFACTS_PATH: Path = MODELS_DIR / "shap_artifacts.joblib"
 
 REPORTS_DIR: Path = BASE_DIR / "reports"
 FIGURES_DIR: Path = REPORTS_DIR / "figures"
 METRICS_DIR: Path = REPORTS_DIR / "metrics"
 MODEL_COMPARISON_CSV: Path = REPORTS_DIR / "model_comparison.csv"
+FAIRNESS_CSV: Path = REPORTS_DIR / "fairness_metrics.csv"
+FAIRNESS_JSON: Path = REPORTS_DIR / "fairness_report.json"
 
 # --------------------------------------------------------------------------
-# Reproducibility
+# Reproducibility, Search, Calibration, Cost-Based Threshold & Fairness
 # --------------------------------------------------------------------------
 RANDOM_STATE: int = 42
 TEST_SIZE: float = 0.20
 CV_FOLDS: int = 5
+RANDOMIZED_SEARCH_N_ITER: int = int(os.environ.get("RANDOMIZED_SEARCH_N_ITER", "20"))
+
+# Probability calibration ("sigmoid" = Platt scaling, "isotonic" = isotonic regression)
+CALIBRATION_METHOD: str = os.environ.get("CALIBRATION_METHOD", "sigmoid")
+CALIBRATION_CV_FOLDS: int = 3
+
+# Configurable misclassification costs for threshold optimization on calibrated P(Eligible)
+# Default (class 0 = Not Eligible / Default): approving a bad loan (FP) costs more than
+# rejecting a good loan (FN). Override via COST_FALSE_APPROVAL / COST_FALSE_REJECTION env vars.
+COST_FALSE_APPROVAL: float = float(os.environ.get("COST_FALSE_APPROVAL", "2.0"))
+COST_FALSE_REJECTION: float = float(os.environ.get("COST_FALSE_REJECTION", "1.0"))
+
+# SHAP background sample cap (keeps inference fast on large credit datasets)
+SHAP_BACKGROUND_SIZE: int = 100
+SHAP_TOP_K: int = 8
+
+# Protected attributes audited for fairness in reports/
+FAIRNESS_ATTRIBUTES: list[str] = ["Gender", "Married"]
 
 # --------------------------------------------------------------------------
 # Loan Types and domain-specific underwriting parameters
@@ -68,7 +92,7 @@ LOAN_TYPE_CONFIG = {
     "Home Loan": {
         "id": "home",
         "name": "Home Loan",
-        "icon": "fa-house",
+        "icon": "🏠",
         "badge_color": "blue",
         "default_term": 240,       # 20 years
         "min_term": 12,
@@ -78,12 +102,13 @@ LOAN_TYPE_CONFIG = {
         "max_dti": 60.0,
         "secured": True,
         "interest_range": "8.4% – 9.5%",
+        "assumed_annual_rate": 8.95,
         "collateral_note": "Mortgage of residential property",
     },
     "Personal Loan": {
         "id": "personal",
         "name": "Personal Loan",
-        "icon": "fa-user-tag",
+        "icon": "👤",
         "badge_color": "purple",
         "default_term": 36,        # 3 years
         "min_term": 6,
@@ -93,12 +118,13 @@ LOAN_TYPE_CONFIG = {
         "max_dti": 45.0,           # Stricter DTI for unsecured
         "secured": False,
         "interest_range": "10.5% – 16.0%",
+        "assumed_annual_rate": 13.25,
         "collateral_note": "Unsecured — high credit score required",
     },
     "Vehicle Loan": {
         "id": "vehicle",
         "name": "Vehicle Loan",
-        "icon": "fa-car",
+        "icon": "🚗",
         "badge_color": "teal",
         "default_term": 60,        # 5 years
         "min_term": 12,
@@ -108,12 +134,13 @@ LOAN_TYPE_CONFIG = {
         "max_dti": 50.0,
         "secured": True,
         "interest_range": "8.7% – 11.0%",
+        "assumed_annual_rate": 9.85,
         "collateral_note": "Hypothecation of purchased vehicle",
     },
     "Education Loan": {
         "id": "education",
         "name": "Education Loan",
-        "icon": "fa-graduation-cap",
+        "icon": "🎓",
         "badge_color": "amber",
         "default_term": 120,       # 10 years
         "min_term": 12,
@@ -123,12 +150,13 @@ LOAN_TYPE_CONFIG = {
         "max_dti": 55.0,
         "secured": False,
         "interest_range": "8.5% – 11.5%",
+        "assumed_annual_rate": 10.0,
         "collateral_note": "Parent/guardian co-borrower required",
     },
     "Agricultural Loan": {
         "id": "agricultural",
         "name": "Agricultural Loan",
-        "icon": "fa-wheat-awn",
+        "icon": "🌾",
         "badge_color": "green",
         "default_term": 36,        # 3 years
         "min_term": 6,
@@ -138,12 +166,13 @@ LOAN_TYPE_CONFIG = {
         "max_dti": 65.0,           # Priority sector lending tolerance
         "secured": True,
         "interest_range": "7.0% – 9.0%",
+        "assumed_annual_rate": 8.0,
         "collateral_note": "Kisan Credit / Agricultural land or crop backing",
     },
     "Business/MSME Loan": {
         "id": "business",
         "name": "Business/MSME Loan",
-        "icon": "fa-briefcase",
+        "icon": "💼",
         "badge_color": "indigo",
         "default_term": 60,        # 5 years
         "min_term": 12,
@@ -153,6 +182,7 @@ LOAN_TYPE_CONFIG = {
         "max_dti": 50.0,
         "secured": True,
         "interest_range": "9.5% – 14.0%",
+        "assumed_annual_rate": 11.75,
         "collateral_note": "Commercial asset / Business cash-flow lien",
     },
 }
@@ -165,7 +195,7 @@ LOAN_DOCUMENTS_CONFIG = {
         "id": "home",
         "name": "Home Loan",
         "tagline": "Financing for purchasing ready-built homes, under-construction apartments, or residential construction.",
-        "icon": "fa-house",
+        "icon": "🏠",
         "badge_color": "blue",
         "secured": True,
         "typical_amount": "₹15,00,000 – ₹1,50,00,000",
@@ -178,7 +208,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "1. Identity & Residence Proofs (KYC)",
                 "category_desc": "Mandatory for all primary applicants, co-borrowers, and guarantors.",
-                "icon": "fa-id-card",
+                "icon": "🪪",
                 "docs": [
                     {
                         "name": "PAN Card (Permanent Account Number)",
@@ -203,7 +233,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "2. Income Proofs — Salaried Applicants",
                 "category_desc": "Proves repayment capacity, employment tenure, and financial stability.",
-                "icon": "fa-wallet",
+                "icon": "💰",
                 "docs": [
                     {
                         "name": "Latest 3 Months Salary Slips",
@@ -234,7 +264,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "3. Income Proofs — Self-Employed & Professionals",
                 "category_desc": "Required if applicant is a business proprietor, partner, doctor, CA, or freelancer.",
-                "icon": "fa-chart-line",
+                "icon": "📈",
                 "docs": [
                     {
                         "name": "Last 3 Years Audited Financial Statements",
@@ -265,7 +295,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "4. Property & Legal Title Documents",
                 "category_desc": "Evaluated by the lender's empanelled legal counsel and technical civil valuation engineers.",
-                "icon": "fa-building-shield",
+                "icon": "🏛️",
                 "docs": [
                     {
                         "name": "Registered Agreement for Sale / Sale Deed",
@@ -308,7 +338,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "5. Down Payment & Obligation Records",
                 "category_desc": "Proves borrower equity contribution and current existing debt obligations.",
-                "icon": "fa-receipt",
+                "icon": "🧾",
                 "docs": [
                     {
                         "name": "Own Contribution (Margin Money) Receipts",
@@ -342,7 +372,7 @@ LOAN_DOCUMENTS_CONFIG = {
         "id": "personal",
         "name": "Personal Loan",
         "tagline": "Fast collateral-free unsecured financing for medical needs, travel, debt consolidation, or life milestones.",
-        "icon": "fa-user-tag",
+        "icon": "👤",
         "badge_color": "purple",
         "secured": False,
         "typical_amount": "₹50,000 – ₹15,00,000",
@@ -355,7 +385,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "1. KYC & Personal Identification",
                 "category_desc": "Basic government credentials for instant digital underwriting.",
-                "icon": "fa-id-card",
+                "icon": "🪪",
                 "docs": [
                     {
                         "name": "PAN Card",
@@ -380,7 +410,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "2. Income Proofs — Salaried Professionals",
                 "category_desc": "Evaluates net monthly disposable cashflow for EMI serviceability.",
-                "icon": "fa-briefcase",
+                "icon": "💼",
                 "docs": [
                     {
                         "name": "Latest 3 Months Salary Slips",
@@ -411,7 +441,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "3. Income Proofs — Self-Employed Individuals",
                 "category_desc": "For business proprietors, consultants, and independent practitioners.",
-                "icon": "fa-scale-balanced",
+                "icon": "⚖️",
                 "docs": [
                     {
                         "name": "Last 2 Years Income Tax Returns (ITR)",
@@ -436,7 +466,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "4. Banking & Repayment Setup",
                 "category_desc": "Required for automated NACH/e-Mandate monthly EMI deduction.",
-                "icon": "fa-credit-card",
+                "icon": "💳",
                 "docs": [
                     {
                         "name": "Cancelled Cheque Leaf / Bank Passbook Copy",
@@ -470,7 +500,7 @@ LOAN_DOCUMENTS_CONFIG = {
         "id": "vehicle",
         "name": "Vehicle Loan",
         "tagline": "Competitive secured financing for new or certified pre-owned four-wheelers and two-wheelers.",
-        "icon": "fa-car",
+        "icon": "🚗",
         "badge_color": "teal",
         "secured": True,
         "typical_amount": "₹1,50,000 – ₹25,00,000",
@@ -483,7 +513,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "1. KYC & Personal Documents",
                 "category_desc": "Identity verification and driving credentials.",
-                "icon": "fa-id-card",
+                "icon": "🪪",
                 "docs": [
                     {
                         "name": "PAN Card & Aadhaar Card",
@@ -508,7 +538,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "2. Income Documents",
                 "category_desc": "Proves monthly debt servicing capacity for the requested vehicle loan EMI.",
-                "icon": "fa-wallet",
+                "icon": "💰",
                 "docs": [
                     {
                         "name": "Latest 3 Months Salary Slips (Salaried)",
@@ -539,7 +569,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "3. Vehicle-Specific Documents",
                 "category_desc": "Required from the authorized vehicle dealership or pre-owned seller.",
-                "icon": "fa-car-side",
+                "icon": "🚗",
                 "docs": [
                     {
                         "name": "Official Proforma Invoice / Quotation",
@@ -564,7 +594,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "4. Post-Disbursal Collateral Hypothecation",
                 "category_desc": "Required to protect lender's legal charge on the vehicle asset.",
-                "icon": "fa-shield",
+                "icon": "🛡️",
                 "docs": [
                     {
                         "name": "RTO Form 34 (Hypothecation Endorsement)",
@@ -598,7 +628,7 @@ LOAN_DOCUMENTS_CONFIG = {
         "id": "education",
         "name": "Education Loan",
         "tagline": "Empowering higher education for undergraduate, postgraduate, and professional degrees in premier Indian and foreign universities.",
-        "icon": "fa-graduation-cap",
+        "icon": "🎓",
         "badge_color": "amber",
         "secured": False,
         "typical_amount": "₹2,00,000 – ₹40,00,000",
@@ -611,7 +641,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "1. Student Credentials & Academic Records",
                 "category_desc": "Academic excellence and standardized entrance test records.",
-                "icon": "fa-user-graduate",
+                "icon": "🎓",
                 "docs": [
                     {
                         "name": "Student KYC (PAN & Aadhaar)",
@@ -642,7 +672,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "2. Admission & University Cost Breakdown",
                 "category_desc": "Authenticates legitimate institutional admission and total program financing needs.",
-                "icon": "fa-university",
+                "icon": "🏫",
                 "docs": [
                     {
                         "name": "Unconditional Admission / Offer Letter",
@@ -667,7 +697,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "3. Co-Borrower (Parent / Guardian) Financials",
                 "category_desc": "Parents or legal guardians act as primary co-borrowers responsible for debt servicing.",
-                "icon": "fa-people-roof",
+                "icon": "👨‍👩‍👧‍👦",
                 "docs": [
                     {
                         "name": "Co-Borrower KYC (PAN & Aadhaar)",
@@ -698,7 +728,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "4. Collateral Security (For Loans Exceeding ₹7.5 Lakhs)",
                 "category_desc": "RBI regulations require tangible collateral security for major domestic or international loan sanctions.",
-                "icon": "fa-vault",
+                "icon": "🔐",
                 "docs": [
                     {
                         "name": "Property Title Deed / Fixed Deposit Receipt",
@@ -732,7 +762,7 @@ LOAN_DOCUMENTS_CONFIG = {
         "id": "agricultural",
         "name": "Agricultural Loan",
         "tagline": "Subsidized priority sector credit for farmers, crop cultivation, dairy farming, farm equipment, and irrigation systems.",
-        "icon": "fa-wheat-awn",
+        "icon": "🌾",
         "badge_color": "green",
         "secured": True,
         "typical_amount": "₹50,000 – ₹15,00,000",
@@ -745,7 +775,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "1. Farmer KYC & Demographic Credentials",
                 "category_desc": "Government identification for agricultural subsidy and interest subvention eligibility.",
-                "icon": "fa-id-card",
+                "icon": "🪪",
                 "docs": [
                     {
                         "name": "Aadhaar Card & Voter ID Card",
@@ -770,7 +800,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "2. Agricultural Land Records & Ownership",
                 "category_desc": "Validates cultivable landholding acreage and ownership title.",
-                "icon": "fa-seedling",
+                "icon": "🌱",
                 "docs": [
                     {
                         "name": "Land Record Extract (7/12 & 8A / Patta / Chitta / Khasra-Khatauni)",
@@ -801,7 +831,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "3. Banking & Credit History Records",
                 "category_desc": "Ensures no duplicate loans or default liabilities on same land parcel.",
-                "icon": "fa-building-columns",
+                "icon": "🏦",
                 "docs": [
                     {
                         "name": "Kisan Credit Card (KCC) Passbook / Account Statement",
@@ -820,7 +850,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "4. Purpose & Machinery Quotations (For Agri-Term Loans)",
                 "category_desc": "Required if applying for tractor purchase, solar pump, drip irrigation, or cold storage construction.",
-                "icon": "fa-tractor",
+                "icon": "🚜",
                 "docs": [
                     {
                         "name": "Authorized Dealer Quotation",
@@ -854,7 +884,7 @@ LOAN_DOCUMENTS_CONFIG = {
         "id": "business",
         "name": "Business/MSME Loan",
         "tagline": "Working capital facilities, machinery term loans, and credit lines for Micro, Small, and Medium Enterprises.",
-        "icon": "fa-briefcase",
+        "icon": "💼",
         "badge_color": "indigo",
         "secured": True,
         "typical_amount": "₹5,00,000 – ₹75,00,000",
@@ -867,7 +897,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "1. Entity & Promoter KYC Documentation",
                 "category_desc": "Legal constitution documents for Proprietorships, Partnerships, LLPs, and Private Limited Companies.",
-                "icon": "fa-certificate",
+                "icon": "📜",
                 "docs": [
                     {
                         "name": "Entity PAN Card",
@@ -898,7 +928,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "2. Financial Statements & Statutory Audits",
                 "category_desc": "Evaluated by credit committee to assess Debt Service Coverage Ratio (DSCR) and operating margins.",
-                "icon": "fa-file-invoice-dollar",
+                "icon": "📊",
                 "docs": [
                     {
                         "name": "Last 3 Years Audited Balance Sheet & P&L Statements",
@@ -929,7 +959,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "3. Banking & GST Revenue Validation",
                 "category_desc": "Verifies true business sales volume, customer collections, and operational cashflow health.",
-                "icon": "fa-building-columns",
+                "icon": "🏦",
                 "docs": [
                     {
                         "name": "Last 12 Months Current Account Bank Statements",
@@ -954,7 +984,7 @@ LOAN_DOCUMENTS_CONFIG = {
             {
                 "category_name": "4. Collateral & Machinery Documents (For Secured Term Loans)",
                 "category_desc": "Asset backing required for loans not covered under CGTMSE credit guarantee.",
-                "icon": "fa-warehouse",
+                "icon": "🏭",
                 "docs": [
                     {
                         "name": "Commercial / Industrial Property Title Deeds",
@@ -1060,7 +1090,16 @@ EXISTING_LOAN_FIELDS = [
     "Existing_Monthly_EMI",
 ]
 
+# Numeric validation upper bounds (prevent extreme/overflow inputs)
+MAX_APPLICANT_INCOME: float = 100_000_000.0
+MAX_COAPPLICANT_INCOME: float = 100_000_000.0
+MAX_LOAN_AMOUNT: float = 1_000_000_000.0
+MAX_LOAN_TERM_MONTHS: float = 600.0
+MAX_EXISTING_LOANS: int = 20
+MAX_EXISTING_MONTHLY_EMI: float = 100_000_000.0
+
 # Affordability thresholds used in the post-model gate (predict.py)
+DEFAULT_ASSUMED_ANNUAL_RATE: float = 8.95
 MAX_TOTAL_DTI: float = 60.0   # Default baseline DTI limit (varies by Loan_Type in predict.py)
 MIN_NET_DISPOSABLE: float = 0.0  # ₹ — reject if net income after all EMIs is negative
 
@@ -1074,6 +1113,8 @@ CANDIDATE_MODEL_NAMES = [
     "RandomForest",
     "KNN",
     "GradientBoosting",
+    "HistGradientBoosting",
+    "LightGBM",
 ]
 
 # Optional neural-network comparison. Left False by default: with ~614 rows
@@ -1084,7 +1125,7 @@ CANDIDATE_MODEL_NAMES = [
 INCLUDE_NEURAL_NETWORK: bool = False
 
 # --------------------------------------------------------------------------
-# Flask & Security Configuration
+# Flask & Production Security Configuration
 # --------------------------------------------------------------------------
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = os.environ.get(name)
@@ -1103,20 +1144,47 @@ def _env_int(name: str, default: int, minimum: int = 1) -> int:
         return default
 
 
+APP_ENV: str = (
+    os.environ.get("APP_ENV") or os.environ.get("FLASK_ENV") or "development"
+).strip().lower()
+IS_PRODUCTION: bool = APP_ENV in {"prod", "production"}
+
 _ENV_SECRET_KEY: str | None = os.environ.get("SECRET_KEY")
-SECRET_KEY_CONFIGURED: bool = bool(_ENV_SECRET_KEY and len(_ENV_SECRET_KEY.strip()) >= 16)
-SECRET_KEY: str = (
-    _ENV_SECRET_KEY.strip()
-    if SECRET_KEY_CONFIGURED and _ENV_SECRET_KEY is not None
-    else secrets.token_hex(32)
+_INSECURE_DEFAULTS = {"dev-only-insecure-key-change-me", "replace-with-a-64-char-random-hex-secret", "changeme"}
+SECRET_KEY_CONFIGURED: bool = bool(
+    _ENV_SECRET_KEY
+    and len(_ENV_SECRET_KEY.strip()) >= 16
+    and _ENV_SECRET_KEY.strip() not in _INSECURE_DEFAULTS
 )
 
-# Debug mode is OFF by default for safety. Set FLASK_DEBUG=1 only for local debugging.
-FLASK_DEBUG: bool = _env_bool("FLASK_DEBUG", default=False)
 
-# Cookie & Transport Security
-SESSION_COOKIE_SECURE: bool = _env_bool("SESSION_COOKIE_SECURE", default=False)
-ENABLE_HSTS: bool = _env_bool("ENABLE_HSTS", default=False)
+def resolve_secret_key() -> str:
+    """Return SECRET_KEY from environment; raise in production if missing/weak."""
+    env_val = os.environ.get("SECRET_KEY")
+    valid = bool(
+        env_val
+        and len(env_val.strip()) >= 16
+        and env_val.strip() not in _INSECURE_DEFAULTS
+    )
+    if IS_PRODUCTION and not valid:
+        raise RuntimeError(
+            "SECRET_KEY environment variable (>= 16 non-default chars) is required in production."
+        )
+    if valid and env_val is not None:
+        return env_val.strip()
+    return secrets.token_hex(32)
+
+
+SECRET_KEY: str = resolve_secret_key()
+
+# Debug mode is OFF by default. Never enable in production.
+FLASK_DEBUG: bool = False if IS_PRODUCTION else _env_bool("FLASK_DEBUG", default=False)
+
+# Cookie & Transport Security (Flask-Talisman + Flask session cookies)
+FORCE_HTTPS: bool = _env_bool("FORCE_HTTPS", default=IS_PRODUCTION)
+SESSION_COOKIE_SECURE: bool = _env_bool("SESSION_COOKIE_SECURE", default=True)
+SESSION_COOKIE_HTTPONLY: bool = True
+SESSION_COOKIE_SAMESITE: str = "Lax"
 
 # Request Limits & CORS
 MAX_CONTENT_LENGTH: int = _env_int("MAX_CONTENT_LENGTH", default=64 * 1024, minimum=1024)
@@ -1126,9 +1194,17 @@ CORS_ALLOWED_ORIGINS: list[str] = [
     if origin.strip()
 ]
 
-# Sliding-window rate limits (requests per minute per client IP)
+# Flask-Limiter (Redis-backed via REDIS_URL, with in-memory fallback in dev)
+REDIS_URL: str = os.environ.get("REDIS_URL", "").strip()
+RATELIMIT_STORAGE_URI: str = REDIS_URL if REDIS_URL else "memory://"
 RATE_LIMIT_ENABLED: bool = _env_bool("RATE_LIMIT_ENABLED", default=True)
-RATE_LIMIT_PREDICT_PER_MIN: int = _env_int("RATE_LIMIT_PREDICT_PER_MIN", default=30)
-RATE_LIMIT_API_PER_MIN: int = _env_int("RATE_LIMIT_API_PER_MIN", default=60)
-RATE_LIMIT_GLOBAL_PER_MIN: int = _env_int("RATE_LIMIT_GLOBAL_PER_MIN", default=120)
-TRUST_PROXY_COUNT: int = _env_int("TRUST_PROXY_COUNT", default=0, minimum=0)
+RATE_LIMIT_PREDICT: str = os.environ.get("RATE_LIMIT_PREDICT", "20 per minute").strip()
+RATE_LIMIT_API: str = os.environ.get("RATE_LIMIT_API", "60 per minute").strip()
+RATE_LIMIT_GLOBAL: str = os.environ.get("RATE_LIMIT_GLOBAL", "120 per minute").strip()
+TRUST_PROXY_COUNT: int = _env_int("TRUST_PROXY_COUNT", default=1 if IS_PRODUCTION else 0, minimum=0)
+
+# Strict CSP allowing only self assets and Bootstrap CDN
+BOOTSTRAP_CDN_ORIGINS: list[str] = [
+    "https://cdn.jsdelivr.net",
+    "https://stackpath.bootstrapcdn.com",
+]

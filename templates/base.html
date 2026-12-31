@@ -1,165 +1,127 @@
 <!doctype html>
 <html lang="{{ lang|default('en') }}" data-theme="light">
+
 <head>
-  <!-- Blocking theme restore: defaults to light theme unless explicitly saved for this palette version -->
-  <script nonce="{{ csp_nonce }}">
+  <script nonce="{{ csp_nonce() }}">
     (function () {
-      var PALETTE_VER = 'v3.0';
-      if (localStorage.getItem('loansense-palette-ver') !== PALETTE_VER) {
-        localStorage.setItem('loansense-palette-ver', PALETTE_VER);
-        localStorage.setItem('loansense-theme', 'light');
-      }
-      var saved = localStorage.getItem('loansense-theme') || 'light';
-      var pref  = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-      var theme = saved === 'system' ? pref : saved;
-      document.documentElement.setAttribute('data-theme', theme);
+      var STORAGE_KEY = 'loansense-theme';
+      var saved = localStorage.getItem(STORAGE_KEY) || 'auto';
+      if (saved === 'system') saved = 'auto';
+      if (saved !== 'auto' && saved !== 'light' && saved !== 'dark') saved = 'auto';
+      var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      var resolved = saved === 'auto' ? (prefersDark ? 'dark' : 'light') : saved;
+      document.documentElement.setAttribute('data-theme', resolved);
       document.documentElement.setAttribute('data-theme-pref', saved);
     })();
   </script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="AI-powered loan underwriting & eligibility prediction system using calibrated machine learning ensembles.">
+  <meta name="description"
+    content="Loan eligibility prediction and affordability assessment system using calibrated machine learning.">
   <meta name="csrf-token" content="{{ csrf_token() }}">
-  <title>{% block title %}LoanSense AI — Intelligent Loan Underwriting Decision Support{% endblock %}</title>
-
-  <!-- Google Fonts: Plus Jakarta Sans & Inter & Regional Noto Sans -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Noto+Sans+Telugu:wght@400;500;600;700&display=swap" rel="stylesheet">
-
-  <!-- Font Awesome 6 Icons -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
-
-  <!-- Custom Design System CSS -->
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=3.0">
+  <title>{% block title %}LoanSense AI — Loan Eligibility Decision Support{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=4.1">
 </head>
+
 <body>
 
-  <!-- Ambient background glow mesh & subtle floating orbs -->
-  <div class="ambient-glow" aria-hidden="true">
-    <div class="glow-orb glow-orb-1"></div>
-    <div class="glow-orb glow-orb-2"></div>
-    <div class="glow-orb glow-orb-3"></div>
-    <div class="glow-grid-overlay"></div>
+  <!-- Top Disclaimer Strip -->
+  <div class="top-disclaimer-strip" role="note">
+    <div class="top-disclaimer-inner">
+      <span><strong>Educational Decision Support:</strong> Trained on historical home-loan data (614 records). Not a
+        real bank or lender decision.</span>
+      <span>Model: <strong>{{ model_name }}</strong>{% if report_metrics and report_metrics.calibration_verified and
+        report_metrics.brier_score is not none %} · Calibrated (Brier {{ "%.3f"|format(report_metrics.brier_score) }}){%
+        endif %}</span>
+    </div>
   </div>
 
-  <!-- Navigation -->
+  <!-- Simple Header -->
   <header class="navbar-wrapper">
-    <nav class="navbar" id="navbar">
+    <nav class="navbar" id="navbar" aria-label="Primary Navigation">
       <div class="nav-container">
-        
-        <!-- Brand -->
         <a href="{{ url_for('index', lang=lang) }}" class="nav-brand" aria-label="LoanSense AI Home">
-          <div class="brand-icon">
-            <i class="fas fa-microchip"></i>
-            <span class="brand-icon-pulse"></span>
-          </div>
-          <div class="brand-text">
-            <div class="brand-row">
-              <span class="brand-name">LoanSense<span class="brand-ai">AI</span></span>
-              <span class="brand-version-badge">PRO 2.0</span>
-            </div>
+          <span class="brand-mark" aria-hidden="true">LS</span>
+          <span class="brand-text">
+            <span class="brand-row">
+              <span class="brand-name">LoanSense <span class="brand-ai">AI</span></span>
+            </span>
             <span class="brand-tagline">{{ tr.brand_tagline }}</span>
-          </div>
+          </span>
         </a>
 
-        <!-- Middle: Model Status Pill -->
-        <div class="nav-center-status">
+        <div class="nav-right">
           <div class="engine-status-pill {% if model_ready %}ready{% else %}pending{% endif %}">
-            <span class="status-dot"></span>
+            <span class="status-dot" aria-hidden="true"></span>
             <span class="status-text">
               {% if model_ready %}
-                <span class="status-highlight">{{ model_name }}</span> · Calibrated
+              <span class="status-highlight">{{ model_name }}</span>{% if report_metrics and
+              report_metrics.calibration_verified and report_metrics.brier_score is not none %} · Calibrated (Brier {{
+              "%.3f"|format(report_metrics.brier_score) }}){% endif %}
               {% else %}
-                Model Offline
+              Model Offline
               {% endif %}
             </span>
           </div>
-        </div>
 
-        <!-- Right Controls -->
-        <div class="nav-right">
-          
-          <!-- Documents Guide Link -->
-          <a href="{{ url_for('loan_documents', lang=lang) }}" target="_blank" rel="noopener noreferrer" class="nav-docs-btn" title="Open Required Documents Checklist in new tab">
-            <i class="fas fa-file-shield"></i>
-            <span>{{ tr.docs_guide_nav }}</span>
-            <i class="fas fa-arrow-up-right-from-square micro-icon"></i>
+          <a href="{{ url_for('loan_documents', lang=lang) }}" target="_blank" rel="noopener noreferrer"
+            class="nav-docs-btn" title="Open Required Documents Checklist in new tab">
+            {{ tr.docs_guide_nav }}
           </a>
 
-          <!-- Language Selector Segment -->
           <div class="lang-nav-segment" role="group" aria-label="Select Language">
             {% for code, name in supported_languages.items() %}
             <a href="{{ url_for(request.endpoint or 'index', lang=code) }}"
-               class="lang-nav-btn {% if lang == code %}active{% endif %}"
-               title="{{ name }}">
+              class="lang-nav-btn {% if lang == code %}active{% endif %}" title="{{ name }}">
               {{ name }}
             </a>
             {% endfor %}
           </div>
 
-          <!-- Theme Switcher Pill -->
           <div class="theme-switcher" id="theme-switcher" role="group" aria-label="Choose visual theme">
-            <button class="theme-btn" id="theme-btn-dark" data-theme="dark" title="Dark theme" aria-pressed="false">
-              <i class="fas fa-moon"></i>
-              <span class="theme-label-text">{{ tr.dark }}</span>
+            <button type="button" class="theme-btn" id="theme-btn-auto" data-theme="auto" title="Follow system theme"
+              aria-pressed="false">
+              {{ tr.auto }}
             </button>
-            <button class="theme-btn" id="theme-btn-system" data-theme="system" title="System default" aria-pressed="false">
-              <i class="fas fa-circle-half-stroke"></i>
-              <span class="theme-label-text">{{ tr.auto }}</span>
+            <button type="button" class="theme-btn" id="theme-btn-light" data-theme="light" title="Light theme"
+              aria-pressed="false">
+              {{ tr.light }}
             </button>
-            <button class="theme-btn" id="theme-btn-light" data-theme="light" title="Light theme" aria-pressed="false">
-              <i class="fas fa-sun"></i>
-              <span class="theme-label-text">{{ tr.light }}</span>
+            <button type="button" class="theme-btn" id="theme-btn-dark" data-theme="dark" title="Dark theme"
+              aria-pressed="false">
+              {{ tr.dark }}
             </button>
-            <div class="theme-slider" id="theme-slider"></div>
           </div>
-
-          <!-- Educational demo badge -->
-          <div class="nav-badge" title="Educational decision support demonstration">
-            <i class="fas fa-shield-halved"></i>
-            <span>{{ tr.edu_demo }}</span>
-          </div>
-
         </div>
       </div>
     </nav>
   </header>
 
-  <!-- Flash Messages Banner -->
+  <!-- Flash Messages -->
   <div class="flash-container">
     {% with messages = get_flashed_messages(with_categories=true) %}
-      {% if messages %}
-        {% for category, message in messages %}
-          <div class="flash-message flash-{{ 'error' if category == 'error' else 'info' }}" role="alert">
-            <div class="flash-icon">
-              <i class="fas fa-{{ 'circle-exclamation' if category == 'error' else 'circle-info' }}"></i>
-            </div>
-            <div class="flash-text">{{ message }}</div>
-            <button type="button" class="flash-close" data-action="dismiss-flash" aria-label="Dismiss alert">
-              <i class="fas fa-xmark"></i>
-            </button>
-          </div>
-        {% endfor %}
-      {% endif %}
+    {% if messages %}
+    {% for category, message in messages %}
+    <div class="flash-message flash-{{ 'error' if category == 'error' else 'info' }}" role="alert">
+      <div class="flash-text">{{ message }}</div>
+      <button type="button" class="flash-close" data-action="dismiss-flash" aria-label="Dismiss alert">X</button>
+    </div>
+    {% endfor %}
+    {% endif %}
     {% endwith %}
   </div>
 
   <!-- Main Content -->
   <main class="main-content">
     {% if content_404 %}
-      <div class="error-page">
-        <div class="error-badge"><i class="fas fa-radar"></i> 404 Route</div>
-        <div class="error-number">404</div>
-        <h1 class="error-title">{{ tr.page_not_found }}</h1>
-        <p class="error-subtitle">{{ tr.page_not_found_sub }}</p>
-        <a href="{{ url_for('index', lang=lang) }}" class="btn btn-primary">
-          <i class="fas fa-arrow-left"></i>
-          {{ tr.back_home }}
-        </a>
-      </div>
+    <div class="error-page">
+      <div class="error-number">404</div>
+      <h1 class="error-title">{{ tr.page_not_found }}</h1>
+      <p class="error-subtitle">{{ tr.page_not_found_sub }}</p>
+      <a href="{{ url_for('index', lang=lang) }}" class="btn-primary">{{ tr.back_home }}</a>
+    </div>
     {% else %}
-      {% block content %}{% endblock %}
+    {% block content %}{% endblock %}
     {% endif %}
   </main>
 
@@ -168,22 +130,19 @@
     <div class="footer-container">
       <div class="footer-top">
         <div class="footer-brand">
-          <div class="brand-row">
-            <div class="brand-icon small">
-              <i class="fas fa-microchip"></i>
-            </div>
-            <span class="brand-name">LoanSense<span class="brand-ai">AI</span></span>
-          </div>
-          <p class="footer-desc">Intelligent machine learning loan underwriting decision support framework.</p>
+          <span class="brand-name">LoanSense <span class="brand-ai">AI</span></span>
+          <p class="footer-desc">Machine learning loan eligibility decision support framework.</p>
         </div>
         <div class="footer-meta">
           <div class="footer-meta-item">
             <span class="footer-meta-label">ML Model Engine</span>
-            <span class="footer-meta-val"><i class="fas fa-microchip"></i> {{ model_name }}</span>
+            <span class="footer-meta-val">{{ model_name }}</span>
           </div>
           <div class="footer-meta-item">
             <span class="footer-meta-label">Test Acc / F1</span>
-            <span class="footer-meta-val">{% if model_meta.test_metrics_raw %}{{ (model_meta.test_metrics_raw.accuracy * 100)|round(1) }}% / {{ (model_meta.test_metrics_raw.f1_score * 100)|round(1) }}%{% else %}85.4% / 90.3%{% endif %}</span>
+            <span class="footer-meta-val">{% if report_metrics and report_metrics.available %}{{
+              (report_metrics.accuracy * 100)|round(1) }}% / {{ (report_metrics.f1_score * 100)|round(1) }}% (N={{
+              report_metrics.n_test }}){% else %}Unavailable{% endif %}</span>
           </div>
           <div class="footer-meta-item">
             <span class="footer-meta-label">Underwriting Specs</span>
@@ -193,13 +152,12 @@
       </div>
       <div class="footer-divider"></div>
       <div class="footer-disclaimer">
-        <i class="fas fa-triangle-exclamation"></i>
-        <span>{{ tr.footer_disclaimer | safe }}</span>
+        {{ tr.footer_disclaimer | safe }}
       </div>
     </div>
   </footer>
 
-  <!-- Custom JavaScript -->
-  <script nonce="{{ csp_nonce }}" src="{{ url_for('static', filename='js/main.js') }}?v=3.0"></script>
+  <script nonce="{{ csp_nonce() }}" src="{{ url_for('static', filename='js/main.js') }}?v=4.2"></script>
 </body>
+
 </html>

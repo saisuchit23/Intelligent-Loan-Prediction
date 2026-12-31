@@ -22,9 +22,8 @@ document.addEventListener('DOMContentLoaded', function () {
   initFormReset();
   initSubmitButtonLoading();
   initNavbarScrollEffect();
-  initSpeedometerGauge();
+  initResultOverlaySkip();
   initWhatIfSimulator();
-  initConfettiCelebration();
 });
 
 function initSecurityAndActionHandlers() {
@@ -42,32 +41,57 @@ function initSecurityAndActionHandlers() {
   });
 }
 
+function initResultOverlaySkip() {
+  const overlay = document.getElementById('result-intro-overlay');
+  const skipBtn = document.getElementById('overlay-skip-btn');
+  if (!overlay) return;
+
+  function dismissOverlay() {
+    overlay.classList.add('is-skipped');
+  }
+
+  if (skipBtn) {
+    skipBtn.addEventListener('click', dismissOverlay);
+  }
+
+  overlay.addEventListener('animationend', function (e) {
+    if (e.target === overlay && e.animationName === 'overlay-lifecycle') {
+      overlay.classList.add('is-skipped');
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !overlay.classList.contains('is-skipped')) {
+      dismissOverlay();
+    }
+  });
+}
+
 /* ============================================================
-   2. 3-WAY THEME SWITCHER (Dark / Auto / Light)
+   2. AUTO / LIGHT / DARK THEME SWITCHER
    ============================================================ */
 function initThemeSwitcher() {
   const STORAGE_KEY = 'loansense-theme';
-  const ORDER = ['dark', 'system', 'light'];
+  const ORDER = ['auto', 'light', 'dark'];
   const html = document.documentElement;
-  const slider = document.getElementById('theme-slider');
   const buttons = {
-    dark:   document.getElementById('theme-btn-dark'),
-    system: document.getElementById('theme-btn-system'),
-    light:  document.getElementById('theme-btn-light'),
+    auto: document.getElementById('theme-btn-auto'),
+    light: document.getElementById('theme-btn-light'),
+    dark: document.getElementById('theme-btn-dark'),
   };
 
-  if (!slider || !buttons.dark) return;
+  if (!buttons.auto) return;
 
-  function resolveTheme(pref) {
-    if (pref === 'system') {
-      return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-    }
-    return pref;
+  function normalizePref(raw) {
+    if (raw === 'system') return 'auto';
+    return ORDER.indexOf(raw) !== -1 ? raw : 'auto';
   }
 
-  function moveSlider(pref) {
-    const idx = ORDER.indexOf(pref);
-    slider.style.transform = 'translateX(calc(' + (idx === -1 ? 0 : idx) + ' * 100%))';
+  function resolveTheme(pref) {
+    if (pref === 'auto') {
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    return pref;
   }
 
   function updateAriaPressed(activePref) {
@@ -77,40 +101,42 @@ function initThemeSwitcher() {
     });
   }
 
-  function applyTheme(pref) {
-    const theme = resolveTheme(pref);
+  function applyTheme(pref, persist) {
+    const norm = normalizePref(pref);
+    const theme = resolveTheme(norm);
     html.setAttribute('data-theme', theme);
-    html.setAttribute('data-theme-pref', pref);
-    localStorage.setItem(STORAGE_KEY, pref);
-    moveSlider(pref);
-    updateAriaPressed(pref);
+    html.setAttribute('data-theme-pref', norm);
+    if (persist) {
+      localStorage.setItem(STORAGE_KEY, norm);
+    }
+    updateAriaPressed(norm);
   }
 
-  const saved = localStorage.getItem(STORAGE_KEY) || 'system';
-  requestAnimationFrame(function () {
-    moveSlider(saved);
-    updateAriaPressed(saved);
-  });
+  const saved = normalizePref(localStorage.getItem(STORAGE_KEY) || 'auto');
+  applyTheme(saved, false);
 
   ORDER.forEach(function (pref) {
     const btn = buttons[pref];
     if (btn) {
       btn.addEventListener('click', function () {
-        applyTheme(pref);
+        applyTheme(pref, true);
       });
     }
   });
 
-  const mq = window.matchMedia('(prefers-color-scheme: light)');
-  const onSystemChange = function () {
-    if ((localStorage.getItem(STORAGE_KEY) || 'system') === 'system') {
-      html.setAttribute('data-theme', mq.matches ? 'light' : 'dark');
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemChange = function () {
+      const current = normalizePref(localStorage.getItem(STORAGE_KEY) || 'auto');
+      if (current === 'auto') {
+        html.setAttribute('data-theme', mq.matches ? 'dark' : 'light');
+      }
+    };
+    if (mq.addEventListener) {
+      mq.addEventListener('change', onSystemChange);
+    } else if (mq.addListener) {
+      mq.addListener(onSystemChange);
     }
-  };
-  if (mq.addEventListener) {
-    mq.addEventListener('change', onSystemChange);
-  } else if (mq.addListener) {
-    mq.addListener(onSystemChange);
   }
 }
 
@@ -121,41 +147,56 @@ function initQuickDemoProfiles() {
   const form = document.getElementById('loan-form');
   if (!form || typeof DEMO_SCENARIOS === 'undefined') return;
 
+  const FIELD_ORDER = [
+    'Loan_Type', 'Gender', 'Married', 'Dependents', 'Education', 'Self_Employed',
+    'Property_Area', 'Credit_History', 'Has_Existing_Loans',
+    'ApplicantIncome', 'CoapplicantIncome', 'LoanAmount', 'Loan_Amount_Term',
+    'Num_Existing_Loans', 'Existing_Monthly_EMI'
+  ];
+
   document.querySelectorAll('.demo-fill-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
       const key = btn.getAttribute('data-demo');
       const scenario = DEMO_SCENARIOS[key];
       if (!scenario || !scenario.values) return;
 
-      const entries = Object.entries(scenario.values);
-      entries.forEach(function ([field, value], i) {
-        setTimeout(function () {
-          // 1. Handle Loan_Type card selection
-          if (field === 'Loan_Type') {
-            const card = document.querySelector(`.loan-type-card[data-loan-type="${value}"]`);
-            if (card) card.click();
-            return;
-          }
+      const values = scenario.values;
+      const orderedKeys = FIELD_ORDER.concat(
+        Object.keys(values).filter(k => FIELD_ORDER.indexOf(k) === -1)
+      );
 
-          // 2. Handle Segmented Controls / Hidden fields
-          const segContainer = document.querySelector(`[data-for="${field}"]`);
-          if (segContainer) {
-            const targetBtn = segContainer.querySelector(`[data-val="${value}"]`);
-            if (targetBtn) targetBtn.click();
-            return;
-          }
+      orderedKeys.forEach(function (field) {
+        if (!Object.prototype.hasOwnProperty.call(values, field)) return;
+        const value = String(values[field]);
 
-          // 3. Regular Input / Select
-          const el = form.elements[field];
-          if (el) {
-            el.value = value;
-            el.classList.add('field-highlight');
-            setTimeout(() => el.classList.remove('field-highlight'), 600);
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-        }, i * 40);
+        // 1. Handle Loan_Type card selection
+        if (field === 'Loan_Type') {
+          const card = document.querySelector(`.loan-type-card[data-loan-type="${value}"]`);
+          if (card) card.click();
+          return;
+        }
+
+        // 2. Handle Segmented Controls / Hidden fields
+        const segContainer = document.querySelector(`[data-for="${field}"]`);
+        if (segContainer) {
+          const targetBtn = segContainer.querySelector(`[data-val="${value}"]`);
+          if (targetBtn) targetBtn.click();
+          return;
+        }
+
+        // 3. Regular Input / Select
+        const el = form.elements[field];
+        if (el) {
+          el.value = value;
+          el.classList.add('field-highlight');
+          setTimeout(() => el.classList.remove('field-highlight'), 600);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
       });
+
+      updateLiveAffordability();
+      updateTrainingRangeWarnings();
 
       // Visual feedback on clicked demo button
       btn.classList.add('demo-btn-active');
@@ -379,12 +420,77 @@ function initLiveAffordabilityHUD() {
   watchFields.forEach(function (id) {
     const el = document.getElementById(id);
     if (el) {
-      el.addEventListener('input', updateLiveAffordability);
-      el.addEventListener('change', updateLiveAffordability);
+      el.addEventListener('input', function () {
+        updateLiveAffordability();
+        updateTrainingRangeWarnings();
+      });
+      el.addEventListener('change', function () {
+        updateLiveAffordability();
+        updateTrainingRangeWarnings();
+      });
     }
   });
 
   updateLiveAffordability();
+  updateTrainingRangeWarnings();
+}
+
+function updateTrainingRangeWarnings() {
+  if (typeof TRAINING_MAXIMA === 'undefined' || !TRAINING_MAXIMA) return;
+
+  const banner = document.getElementById('form-range-warning');
+  const listEl = document.getElementById('form-range-warning-list');
+  const warnings = [];
+  const fields = ['ApplicantIncome', 'CoapplicantIncome', 'LoanAmount', 'Loan_Amount_Term'];
+
+  fields.forEach(function (field) {
+    const inputEl = document.getElementById(field);
+    const warnEl = document.getElementById('warn-' + field);
+    if (!inputEl) return;
+
+    const raw = String(inputEl.value || '').replace(/,/g, '').trim();
+    const val = raw === '' ? NaN : parseFloat(raw);
+    const maxVal = TRAINING_MAXIMA[field];
+
+    if (Number.isFinite(val) && typeof maxVal === 'number' && val > maxVal) {
+      const isTerm = field === 'Loan_Amount_Term';
+      const valFmt = isTerm ? `${Math.round(val).toLocaleString('en-IN')} months` : `₹${Math.round(val).toLocaleString('en-IN')}`;
+      const maxFmt = isTerm ? `${Math.round(maxVal).toLocaleString('en-IN')} months` : `₹${Math.round(maxVal).toLocaleString('en-IN')}`;
+      const label = (typeof FIELD_LABELS !== 'undefined' && FIELD_LABELS[field]) ? FIELD_LABELS[field] : field;
+      const msg = `${label} (${valFmt}) exceeds the training data maximum (${maxFmt}).`;
+      warnings.push(msg);
+      if (warnEl) {
+        warnEl.textContent = msg;
+        warnEl.classList.add('is-visible');
+      }
+    } else if (warnEl) {
+      warnEl.textContent = '';
+      warnEl.classList.remove('is-visible');
+    }
+  });
+
+  if (banner && listEl) {
+    if (warnings.length > 0) {
+      listEl.innerHTML = '';
+      warnings.forEach(function (text) {
+        const li = document.createElement('li');
+        li.textContent = text;
+        listEl.appendChild(li);
+      });
+      banner.style.display = 'block';
+    } else {
+      listEl.innerHTML = '';
+      banner.style.display = 'none';
+    }
+  }
+}
+
+function calcEMI(principal, annualRatePct, months) {
+  if (!principal || principal <= 0 || !months || months <= 0) return 0;
+  const r = annualRatePct / 12 / 100;
+  if (r === 0) return principal / months;
+  const factor = Math.pow(1 + r, months);
+  return (principal * r * factor) / (factor - 1);
 }
 
 function updateLiveAffordability() {
@@ -395,8 +501,18 @@ function updateLiveAffordability() {
   const term = parseFloat(document.getElementById('Loan_Amount_Term')?.value) || 0;
   const existingEMI = parse('Existing_Monthly_EMI');
 
+  // Active Loan Type Assumed Rate & DTI Ceiling
+  const activeLoanType = document.getElementById('Loan_Type_input')?.value;
+  const cfg = (typeof LOAN_TYPE_CONFIG !== 'undefined' && activeLoanType && LOAN_TYPE_CONFIG[activeLoanType]) ? LOAN_TYPE_CONFIG[activeLoanType] : null;
+  const assumedRate = (cfg && typeof cfg.assumed_annual_rate === 'number')
+    ? cfg.assumed_annual_rate
+    : (typeof DEFAULT_ASSUMED_RATE === 'number' ? DEFAULT_ASSUMED_RATE : 0);
+  const maxAllowedDTI = (cfg && typeof cfg.max_dti === 'number')
+    ? cfg.max_dti
+    : (typeof MAX_TOTAL_DTI === 'number' ? MAX_TOTAL_DTI : 60);
+
   const totalIncome = income + coIncome;
-  const newEMI = term > 0 ? loanAmt / term : 0;
+  const newEMI = calcEMI(loanAmt, assumedRate, term);
   const totalDebt = newEMI + existingEMI;
   const netDisposable = totalIncome - totalDebt;
   const totalDTI = totalIncome > 0 ? (totalDebt / totalIncome) * 100 : 0;
@@ -406,10 +522,15 @@ function updateLiveAffordability() {
   const netEl = document.getElementById('net-disposable');
   const dtiEl = document.getElementById('total-dti');
   const emiEl = document.getElementById('new-emi');
+  const rateHintEl = document.getElementById('new-emi-rate-hint');
   const dtiFill = document.getElementById('dti-meter-fill');
   const statusEl = document.getElementById('afford-status');
 
   if (!card || !netEl) return;
+
+  if (rateHintEl) {
+    rateHintEl.textContent = `EMI estimated at ${assumedRate.toFixed(2)}% p.a.`;
+  }
 
   const fmt = v => '₹ ' + Math.round(v).toLocaleString('en-IN');
 
@@ -433,11 +554,6 @@ function updateLiveAffordability() {
     dtiFill.style.width = meterPct + '%';
   }
 
-  // Active Loan Type DTI Ceiling
-  const activeLoanType = document.getElementById('Loan_Type_input')?.value;
-  const cfg = (typeof LOAN_TYPE_CONFIG !== 'undefined' && activeLoanType && LOAN_TYPE_CONFIG[activeLoanType]) ? LOAN_TYPE_CONFIG[activeLoanType] : null;
-  const maxAllowedDTI = cfg ? cfg.max_dti : 60;
-
   let level = 'good';
   let pillText = 'Healthy DTI (≤ 40%)';
   if (totalDTI > maxAllowedDTI || netDisposable < 0) {
@@ -445,7 +561,7 @@ function updateLiveAffordability() {
     pillText = `Critical DTI (> ${maxAllowedDTI}%)`;
   } else if (totalDTI > 40 || netDisposable < 2000) {
     level = 'warning';
-    pillText = 'Elevated DTI (40–60%)';
+    pillText = `Elevated DTI (40–${maxAllowedDTI}%)`;
   }
 
   card.className = `affordability-card ${level}`;
@@ -536,6 +652,7 @@ function initFormReset() {
     handleExistingLoansToggleUI(false);
 
     updateLiveAffordability();
+    updateTrainingRangeWarnings();
     const progressFill = document.getElementById('form-progress-fill');
     if (progressFill) progressFill.style.width = '0%';
   });
@@ -679,7 +796,7 @@ function animateCounter(el, from, to, duration, suffix) {
     const progress = Math.min((now - start) / duration, 1);
     const eased = 1 - Math.pow(1 - progress, 3);
     const val = from + (to - from) * eased;
-    el.textContent = val.toFixed(1) + (suffix || '');
+    el.textContent = Math.round(val) + (suffix || '');
     if (progress < 1) requestAnimationFrame(step);
   }
   requestAnimationFrame(step);
@@ -712,9 +829,14 @@ function initWhatIfSimulator() {
     document.getElementById('sim-coincome-val').textContent = '₹ ' + Math.round(coIncome).toLocaleString('en-IN') + ' / mo';
     document.getElementById('sim-credit-val').textContent = currentCredit === 1 ? 'Meets Guidelines (1)' : 'Non-Compliant (0)';
 
-    // Compute live DTI estimate
+    // Compute live DTI estimate with interest-bearing EMI
     const totalIncome = (__BASE_APPLICANT.ApplicantIncome || 0) + coIncome;
-    const newEMI = term > 0 ? loanAmt / term : 0;
+    const simLoanType = __BASE_APPLICANT.Loan_Type || 'Home Loan';
+    const simCfg = (typeof __LOAN_TYPE_CONFIG !== 'undefined' && __LOAN_TYPE_CONFIG[simLoanType]) ? __LOAN_TYPE_CONFIG[simLoanType] : null;
+    const simRate = (simCfg && typeof simCfg.assumed_annual_rate === 'number')
+      ? simCfg.assumed_annual_rate
+      : (typeof __DEFAULT_ASSUMED_RATE === 'number' ? __DEFAULT_ASSUMED_RATE : 0);
+    const newEMI = calcEMI(loanAmt, simRate, term);
     const existingEMI = __BASE_APPLICANT.Existing_Monthly_EMI || 0;
     const totalDebt = newEMI + existingEMI;
     const simDTI = totalIncome > 0 ? (totalDebt / totalIncome) * 100 : 0;
@@ -733,6 +855,7 @@ function initWhatIfSimulator() {
       const csrfMeta = document.querySelector('meta[name="csrf-token"]');
       const headers = { 'Content-Type': 'application/json' };
       if (csrfMeta && csrfMeta.content) {
+        headers['X-CSRFToken'] = csrfMeta.content;
         headers['X-CSRF-Token'] = csrfMeta.content;
       }
       fetch('/api/simulate', {
@@ -740,20 +863,28 @@ function initWhatIfSimulator() {
         headers: headers,
         body: JSON.stringify(payload)
       })
-      .then(res => res.json())
-      .then(data => {
-        if (!data.success) return;
-        const verdictEl = document.getElementById('sim-verdict-text');
-        const probEl = document.getElementById('sim-p-val');
-        const p = data.probability !== null ? (data.probability * 100).toFixed(1) : '—';
+        .then(res => res.json())
+        .then(data => {
+          if (!data.success) return;
+          const verdictEl = document.getElementById('sim-verdict-text');
+          const probEl = document.getElementById('sim-p-val');
+          const rounded = data.displayed_confidence !== null && data.displayed_confidence !== undefined
+            ? data.displayed_confidence
+            : (data.probability !== null ? Math.round((data.probability * 100) / 5) * 5 : '—');
 
-        if (probEl) probEl.textContent = p + '%';
-        if (verdictEl) {
-          verdictEl.textContent = data.raw_prediction === 1 ? 'Eligible (Approved)' : 'Not Eligible (Rejected)';
-          verdictEl.className = 'sim-outcome-verdict ' + (data.raw_prediction === 1 ? 'verdict-eligible' : 'verdict-ineligible');
-        }
-      })
-      .catch(err => console.error('Sim error:', err));
+          if (probEl) probEl.textContent = rounded + '%';
+          if (verdictEl) {
+            if (typeof __IS_HOME_LOAN !== 'undefined' && !__IS_HOME_LOAN) {
+              verdictEl.textContent = 'Out of Scope (Home-Loan Model Only)';
+              verdictEl.className = 'sim-outcome-verdict';
+              verdictEl.style.color = '#fbbf24';
+            } else {
+              verdictEl.textContent = data.raw_prediction === 1 ? 'Eligible (Approved)' : 'Not Eligible (Rejected)';
+              verdictEl.className = 'sim-outcome-verdict ' + (data.raw_prediction === 1 ? 'verdict-eligible' : 'verdict-ineligible');
+            }
+          }
+        })
+        .catch(err => console.error('Sim error:', err));
     }, 180);
   }
 

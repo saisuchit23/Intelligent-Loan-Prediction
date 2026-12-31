@@ -1,0 +1,6 @@
+attribute,group,count,positive_rate_eligible,accuracy,tpr_eligible_recall,fpr,precision_eligible,recall_default_class_0,precision_default_class_0,roc_auc,pr_auc_default,tn,fp,fn,tp
+Gender,Female,25,0.64,0.84,0.9286,0.2727,0.8125,0.7273,0.8889,0.974,0.9687,8,3,1,13
+Gender,Male,96,0.8229,0.8854,0.9857,0.3846,0.8734,0.6154,0.9412,0.8225,0.767,16,10,1,69
+Gender,Missing,2,1.0,0.5,1.0,1.0,0.5,0.0,,0.0,0.5,0,1,0,1
+Married,No,44,0.6818,0.7955,0.92,0.3684,0.7667,0.6316,0.8571,0.8484,0.8272,12,7,2,23
+Married,Yes,79,0.8481,0.9114,1.0,0.3684,0.8955,0.6316,1.0,0.8307,0.8306,12,7,0,60

@@ -9,19 +9,28 @@ retrains on a user submission.
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import hmac
 import json
 import logging
 import math
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import joblib
+import numpy as np
 import pandas as pd
+from sklearn.model_selection import train_test_split
 
 from src import config
+from src.data_preprocessing import load_and_clean, split_features_target
+from src.finance import compute_affordability, emi, principal_for_emi
 
 logger = logging.getLogger(__name__)
 
@@ -30,12 +39,76 @@ class ModelNotFoundError(RuntimeError):
     """Raised when the app tries to predict before a model has been trained."""
 
 
+class ModelIntegrityError(RuntimeError):
+    """Raised when the saved model pipeline fails SHA-256 verification."""
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Compute hex SHA-256 digest of a file in streaming chunks."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_model_integrity() -> str:
+    """
+    Verify models/best_model_pipeline.joblib against the saved SHA-256 digest
+    before deserialization with joblib.load. Raises ModelIntegrityError on mismatch
+    or missing checksum.
+    """
+    if not config.BEST_MODEL_PATH.exists():
+        raise ModelNotFoundError(
+            f"No trained model found at {config.BEST_MODEL_PATH}. "
+            "Run `python -m src.train` first to generate it."
+        )
+
+    expected_sha256 = ""
+    if config.BEST_MODEL_SHA256_PATH.exists():
+        raw = config.BEST_MODEL_SHA256_PATH.read_text(encoding="utf-8").strip()
+        if raw:
+            expected_sha256 = raw.split()[0].lower()
+
+    meta = _load_metadata()
+    meta_sha256 = str(meta.get("model_sha256", "")).strip().lower()
+    if expected_sha256 and meta_sha256 and not hmac.compare_digest(expected_sha256, meta_sha256):
+        raise ModelIntegrityError(
+            "Model checksum mismatch between .sha256 file and metadata JSON."
+        )
+    if not expected_sha256:
+        expected_sha256 = meta_sha256
+
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+        raise ModelIntegrityError(
+            "Missing or invalid model SHA-256 digest. Re-run `python -m src.train`."
+        )
+
+    actual_sha256 = compute_file_sha256(config.BEST_MODEL_PATH)
+    if not hmac.compare_digest(actual_sha256, expected_sha256):
+        raise ModelIntegrityError(
+            f"Model integrity check failed for {config.BEST_MODEL_PATH.name}: "
+            "SHA-256 digest does not match."
+        )
+    return actual_sha256
+
+
+def round_confidence_to_5(probability: Optional[float]) -> Optional[int]:
+    """Round probability [0, 1] to the nearest 5% integer percentage [0, 100]."""
+    if probability is None or not math.isfinite(probability):
+        return None
+    pct = max(0.0, min(100.0, float(probability) * 100.0))
+    return int(round(pct / 5.0) * 5)
+
+
 @dataclass
 class PredictionResult:
     label: str                    # Final recommendation ("Eligible" / "Not Eligible")
     raw_prediction: int           # 1 / 0 (final recommendation)
     probability: Optional[float]  # Untampered ML model probability P(Eligible)
     model_name: str
+    displayed_confidence: Optional[int] = None  # Rounded to nearest 5% for UI display
+    inference_ms: Optional[float] = None          # Measured inference latency in milliseconds
     is_affordability_override: bool = False
     override_reason: Optional[str] = None
     ml_prediction: int = 1        # Pure statistical output of the ML model
@@ -45,13 +118,9 @@ class PredictionResult:
 
 @lru_cache(maxsize=1)
 def _load_pipeline():
-    if not config.BEST_MODEL_PATH.exists():
-        raise ModelNotFoundError(
-            f"No trained model found at {config.BEST_MODEL_PATH}. "
-            "Run `python -m src.train` first to generate it."
-        )
+    verified_sha = verify_model_integrity()
     pipeline = joblib.load(config.BEST_MODEL_PATH)
-    logger.info("Loaded pipeline from %s", config.BEST_MODEL_PATH)
+    logger.info("Verified and loaded pipeline from %s (sha256=%s)", config.BEST_MODEL_PATH, verified_sha[:12])
     return pipeline
 
 
@@ -68,34 +137,141 @@ def get_model_name() -> str:
     return meta.get("best_model_name", "Unknown")
 
 
+def load_report_metrics() -> Dict[str, Any]:
+    """
+    Load measured evaluation metrics at runtime from reports/model_comparison.csv
+    and verify whether the calibration curve figure exists in reports/figures/.
+    Returns an empty/unavailable dict if reports/model_comparison.csv is missing.
+    """
+    csv_path = config.MODEL_COMPARISON_CSV
+    if not csv_path.exists():
+        return {"available": False}
+
+    target_model = get_model_name()
+    selected_row = None
+    first_row = None
+    with open(csv_path, encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            if first_row is None:
+                first_row = row
+            if row.get("model") == target_model:
+                selected_row = row
+                break
+
+    row = selected_row or first_row
+    if not row:
+        return {"available": False}
+
+    def _to_float(val: Any) -> Optional[float]:
+        try:
+            if val is None or str(val).strip() == "":
+                return None
+            return float(val)
+        except ValueError:
+            return None
+
+    def _to_int(val: Any) -> int:
+        try:
+            return int(float(val))
+        except (TypeError, ValueError):
+            return 0
+
+    n_test = _to_int(row.get("tn")) + _to_int(row.get("fp")) + _to_int(row.get("fn")) + _to_int(row.get("tp"))
+    cal_fig_exists = (config.FIGURES_DIR / "10_calibration_curve.png").exists()
+    brier_val = _to_float(row.get("brier_score"))
+
+    return {
+        "available": True,
+        "model": row.get("model", target_model),
+        "n_test": n_test,
+        "accuracy": _to_float(row.get("accuracy")),
+        "f1_score": _to_float(row.get("f1_score")),
+        "roc_auc": _to_float(row.get("roc_auc")),
+        "pr_auc_default": _to_float(row.get("pr_auc_default")),
+        "cv_f1_mean": _to_float(row.get("cv_f1_mean")),
+        "cv_roc_auc_oof": _to_float(row.get("cv_roc_auc_oof")),
+        "brier_score": brier_val,
+        "calibration_verified": bool(brier_val is not None and cal_fig_exists),
+    }
+
+
 def get_optimal_threshold() -> float:
     """
-    Load the optimal classification threshold from the model metadata.
-
-    This threshold was computed during training using Youden's J statistic
-    (argmax(TPR - FPR) on the training set ROC curve), which gives the
-    decision boundary that maximises balanced accuracy for the actual
-    class distribution of this dataset.
-
-    We cap the threshold at MAX_THRESHOLD (0.55) because Youden's J
-    optimises for balanced accuracy across BOTH classes equally, but
-    in a user-facing eligibility tool the cost of false-rejecting a
-    genuinely qualified applicant is higher than false-approving a
-    borderline one.  Capping ensures the model is decisive but not
-    overly aggressive.
-
-    Falls back to 0.50 if the metadata does not contain this key (e.g.
-    if an older model file is loaded that was trained before this fix).
+    Load the cost-optimal classification threshold from model metadata.
+    Falls back to 0.50 if metadata is missing.
     """
-    MAX_THRESHOLD = 0.55   # do not let Youden's J push above this
     meta = _load_metadata()
-    raw_threshold = meta.get("optimal_threshold", 0.50)
-    threshold = min(float(raw_threshold), MAX_THRESHOLD)
-    logger.debug(
-        "Using classification threshold: %.4f (raw from metadata: %.4f, cap: %.2f)",
-        threshold, raw_threshold, MAX_THRESHOLD,
-    )
+    threshold = float(meta.get("optimal_threshold", 0.50))
+    logger.debug("Using classification threshold: %.4f", threshold)
     return threshold
+
+
+@lru_cache(maxsize=1)
+def get_training_maxima() -> Dict[str, float]:
+    """
+    Compute maximum observed values of numeric input fields from the training
+    split (matching src/train.py's split protocol) in user/form units.
+    Never hard-codes thresholds.
+    """
+    if not config.RAW_DATA_PATH.exists():
+        return {}
+
+    cleaned_df = load_and_clean(config.RAW_DATA_PATH)
+    X, y = split_features_target(cleaned_df)
+    X_train, _, _, _ = train_test_split(
+        X, y, test_size=config.TEST_SIZE, random_state=config.RANDOM_STATE, stratify=y
+    )
+
+    maxima: Dict[str, float] = {}
+    for col in ("ApplicantIncome", "CoapplicantIncome", "LoanAmount", "Loan_Amount_Term"):
+        series = pd.to_numeric(X_train[col], errors="coerce").dropna()
+        if series.empty:
+            continue
+        raw_max = float(series.max())
+        # Form accepts LoanAmount in ₹ whereas the training CSV stores ₹ in thousands.
+        maxima[col] = raw_max * 1000.0 if col == "LoanAmount" else raw_max
+    return maxima
+
+
+def check_training_range_warnings(applicant: Mapping[str, Any]) -> list[Dict[str, Any]]:
+    """
+    Compare numeric applicant inputs against the training set's computed maxima.
+    Returns structured warnings for any field exceeding the training distribution.
+    """
+    maxima = get_training_maxima()
+    if not maxima:
+        return []
+
+    warnings_list: list[Dict[str, Any]] = []
+    for field in ("ApplicantIncome", "CoapplicantIncome", "LoanAmount", "Loan_Amount_Term"):
+        if field not in maxima:
+            continue
+        raw_val = applicant.get(field)
+        if raw_val is None or raw_val == "":
+            continue
+        try:
+            val = float(raw_val)
+        except (TypeError, ValueError):
+            continue
+        max_val = maxima[field]
+        if math.isfinite(val) and val > max_val:
+            is_term = field == "Loan_Amount_Term"
+            val_fmt = f"{int(round(val)):,} months" if is_term else f"₹{val:,.0f}"
+            max_fmt = f"{int(round(max_val)):,} months" if is_term else f"₹{max_val:,.0f}"
+            warnings_list.append({
+                "field": field,
+                "label": config.FIELD_LABELS.get(field, field),
+                "value": val,
+                "max_value": max_val,
+                "unit": "months" if is_term else "₹",
+                "message": (
+                    f"{config.FIELD_LABELS.get(field, field)} ({val_fmt}) exceeds the "
+                    f"training data maximum ({max_fmt}); prediction is extrapolated outside "
+                    "the observed training range."
+                ),
+            })
+    return warnings_list
 
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -139,12 +315,28 @@ def validate_and_coerce_input(form_data: Mapping[str, Any]) -> Dict[str, Any]:
         else:
             coerced[field] = value
 
-    # Numeric fields with strict finite-number and range constraints
+    # Numeric fields with strict finite-number and explicit upper-bound constraints
     numeric_constraints = {
-        "ApplicantIncome": (0.0, _MAX_FINANCIAL_VALUE, "must be zero or a positive number"),
-        "CoapplicantIncome": (0.0, _MAX_FINANCIAL_VALUE, "must be zero or a positive number"),
-        "LoanAmount": (1.0, _MAX_FINANCIAL_VALUE, "must be a positive number (in ₹)"),
-        "Loan_Amount_Term": (1.0, 600.0, "must be a positive number of months (<= 600)"),
+        "ApplicantIncome": (
+            0.0,
+            config.MAX_APPLICANT_INCOME,
+            f"must be zero or a positive number (<= {config.MAX_APPLICANT_INCOME:,.0f})",
+        ),
+        "CoapplicantIncome": (
+            0.0,
+            config.MAX_COAPPLICANT_INCOME,
+            f"must be zero or a positive number (<= {config.MAX_COAPPLICANT_INCOME:,.0f})",
+        ),
+        "LoanAmount": (
+            1.0,
+            config.MAX_LOAN_AMOUNT,
+            f"must be a positive number (in ₹, <= {config.MAX_LOAN_AMOUNT:,.0f})",
+        ),
+        "Loan_Amount_Term": (
+            1.0,
+            config.MAX_LOAN_TERM_MONTHS,
+            f"must be a positive number of months (<= {int(config.MAX_LOAN_TERM_MONTHS)})",
+        ),
     }
     for field, (min_val, max_val, hint) in numeric_constraints.items():
         try:
@@ -190,24 +382,24 @@ def validate_and_coerce_input(form_data: Mapping[str, Any]) -> Dict[str, Any]:
             if not math.isfinite(num_loans_float) or not num_loans_float.is_integer():
                 raise ValueError
             num_loans = int(num_loans_float)
-            if num_loans < 1 or num_loans > 20:
+            if num_loans < 1 or num_loans > config.MAX_EXISTING_LOANS:
                 raise ValueError
             coerced["Num_Existing_Loans"] = num_loans
         except (ValueError, TypeError):
             errors.append(
-                f"{config.FIELD_LABELS['Num_Existing_Loans']} must be a whole number between 1 and 20."
+                f"{config.FIELD_LABELS['Num_Existing_Loans']} must be a whole number between 1 and {config.MAX_EXISTING_LOANS}."
             )
 
         # Total existing monthly EMI
         try:
             emi_raw = _clean_scalar(form_data.get("Existing_Monthly_EMI")).replace(",", "")
             emi = float(emi_raw)
-            if not math.isfinite(emi) or emi < 0 or emi > _MAX_FINANCIAL_VALUE:
+            if not math.isfinite(emi) or emi < 0 or emi > config.MAX_EXISTING_MONTHLY_EMI:
                 raise ValueError
             coerced["Existing_Monthly_EMI"] = emi
         except (ValueError, TypeError):
             errors.append(
-                f"{config.FIELD_LABELS['Existing_Monthly_EMI']} must be zero or a positive number."
+                f"{config.FIELD_LABELS['Existing_Monthly_EMI']} must be zero or a positive number (<= {config.MAX_EXISTING_MONTHLY_EMI:,.0f})."
             )
     else:
         # No existing loans — zero out both numeric sub-fields
@@ -244,21 +436,20 @@ def predict_single(applicant: Dict[str, Any]) -> PredictionResult:
 
     probability = None
     threshold = 0.50
+    t_start = time.perf_counter()
     try:
         if hasattr(pipeline, "predict_proba"):
             # Use genuine model probability + optimal threshold from training CV
             probability = float(pipeline.predict_proba(X)[0][1])
             threshold = get_optimal_threshold()
             pred = int(probability >= threshold)
-            logger.info(
-                "Prediction: P(Eligible)=%.4f, threshold=%.4f -> %s",
-                probability, threshold, "Eligible" if pred == 1 else "Not Eligible",
-            )
+            logger.info("Prediction completed: outcome=%s", "Eligible" if pred == 1 else "Not Eligible")
         else:
             pred = int(pipeline.predict(X)[0])
     except Exception as exc:
         logger.exception("Prediction failed")
         raise RuntimeError("Could not generate a prediction.") from exc
+    inference_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
 
     ml_pred = pred
     ml_label = config.TARGET_DISPLAY_NAMES[ml_pred]
@@ -274,16 +465,20 @@ def predict_single(applicant: Dict[str, Any]) -> PredictionResult:
     loan_amount  = float(applicant.get("LoanAmount", 0) or 0)   # original ₹ value
     loan_term    = float(applicant.get("Loan_Amount_Term", 360) or 360)
     existing_emi = float(applicant.get("Existing_Monthly_EMI", 0) or 0)
+    loan_type    = str(applicant.get("Loan_Type", "Home Loan"))
 
-    total_income       = income + co_income
-    new_loan_emi       = (loan_amount / loan_term) if loan_term > 0 else 0
-    total_monthly_debt = new_loan_emi + existing_emi
-    net_disposable     = total_income - total_monthly_debt
-    total_dti          = (total_monthly_debt / total_income * 100) if total_income > 0 else 999
-
-    loan_type = applicant.get("Loan_Type", "Home Loan")
-    type_cfg = config.LOAN_TYPE_CONFIG.get(loan_type, config.LOAN_TYPE_CONFIG["Home Loan"])
-    max_dti = type_cfg.get("max_dti", config.MAX_TOTAL_DTI)
+    afford = compute_affordability(
+        applicant_income=income,
+        coapplicant_income=co_income,
+        loan_amount=loan_amount,
+        loan_term=loan_term,
+        existing_emi=existing_emi,
+        loan_type=loan_type,
+    )
+    total_income = afford["total_income"]
+    net_disposable = afford["net_disposable"]
+    total_dti = afford["total_dti"]
+    max_dti = afford["max_dti"]
 
     affordability_override = False
     override_reason: Optional[str] = None
@@ -295,10 +490,7 @@ def predict_single(applicant: Dict[str, Any]) -> PredictionResult:
             f"Debt-to-Income policy limit exceeded: Total DTI is {total_dti:.1f}% "
             f"(benchmark ceiling is {max_dti:.1f}%), leaving net disposable surplus of ₹{net_disposable:,.0f}/month."
         )
-        logger.info(
-            "Affordability policy override for %s: total_dti=%.1f%% (max: %.1f%%) — overriding to Not Eligible",
-            loan_type, total_dti, max_dti,
-        )
+        logger.info("Underwriting affordability policy gate triggered.")
     elif loan_type == "Education Loan" and total_income < 1200:
         pred = 0
         affordability_override = True
@@ -306,7 +498,7 @@ def predict_single(applicant: Dict[str, Any]) -> PredictionResult:
             "Educational underwriting policy rule: Total verifiable household monthly income "
             "is below the baseline subsistence threshold (₹1,200/month)."
         )
-        logger.info("Education loan policy override: insufficient verifiable income — overriding to Not Eligible")
+        logger.info("Underwriting income policy gate triggered.")
     elif loan_type == "Personal Loan" and applicant.get("Credit_History") == 0:
         pred = 0
         affordability_override = True
@@ -314,13 +506,15 @@ def predict_single(applicant: Dict[str, Any]) -> PredictionResult:
             "Unsecured personal loan policy rule: Mandatory credit bureau guideline not met. "
             "Unsecured lending requires an established positive credit history."
         )
-        logger.info("Personal loan policy override: unsecured without credit history — overriding to Not Eligible")
+        logger.info("Underwriting credit policy gate triggered.")
 
     return PredictionResult(
         label=config.TARGET_DISPLAY_NAMES[pred],
         raw_prediction=pred,
         probability=probability,
         model_name=get_model_name(),
+        displayed_confidence=round_confidence_to_5(probability),
+        inference_ms=inference_ms,
         is_affordability_override=affordability_override,
         override_reason=override_reason,
         ml_prediction=ml_pred,
@@ -371,12 +565,22 @@ def build_rejection_analysis(
     num_loans    = int(applicant.get("Num_Existing_Loans", 0) or 0)
     existing_emi = float(applicant.get("Existing_Monthly_EMI", 0) or 0)
 
-    total_income    = income + co_income
-    new_loan_emi    = (loan_amount / loan_term) if loan_term > 0 else 0
-    total_debt      = new_loan_emi + existing_emi
-    net_disposable  = total_income - total_debt
-    dti_ratio       = (new_loan_emi / total_income * 100) if total_income > 0 else 999
-    total_dti_ratio = (total_debt / total_income * 100) if total_income > 0 else 999
+    loan_type    = str(applicant.get("Loan_Type", "Home Loan"))
+    afford = compute_affordability(
+        applicant_income=income,
+        coapplicant_income=co_income,
+        loan_amount=loan_amount,
+        loan_term=loan_term,
+        existing_emi=existing_emi,
+        loan_type=loan_type,
+    )
+    assumed_rate    = afford["assumed_rate"]
+    total_income    = afford["total_income"]
+    new_loan_emi    = afford["new_emi"]
+    total_debt      = afford["total_debt"]
+    net_disposable  = afford["net_disposable"]
+    dti_ratio       = afford["new_dti"]
+    total_dti_ratio = afford["total_dti"]
 
     # Loan-to-income ratio: loan_amount vs annual income
     annual_income   = total_income * 12
@@ -392,7 +596,7 @@ def build_rejection_analysis(
 
         if total_dti_ratio > config.MAX_TOTAL_DTI:
             reasons.append({
-                "icon": "fa-hand-holding-dollar",
+                "icon": "💸",
                 "severity": "critical",
                 "title": "Existing Loans Exceed Affordability Limit",
                 "detail": (
@@ -408,7 +612,7 @@ def build_rejection_analysis(
                 "unit": "% DTI",
             })
             steps.append({
-                "icon": "fa-circle-minus",
+                "icon": "➖",
                 "priority": "critical",
                 "title": "Pay off or reduce existing loans before reapplying",
                 "detail": (
@@ -432,14 +636,14 @@ def build_rejection_analysis(
             })
         elif net_disposable < 500:
             reasons.append({
-                "icon": "fa-wallet",
+                "icon": "💰",
                 "severity": "high",
                 "title": "Very Low Net Disposable Income After All EMIs",
                 "detail": (
                     f"After paying ₹{existing_emi:,.0f}/month (existing) + "
                     f"₹{new_loan_emi:,.0f}/month (new loan EMI), only ₹{net_disposable:,.0f}/month "
                     "remains. Lenders require at least ₹500/month as a buffer for living expenses "
-                    "and emergencies. The closer to zero, the higher the default risk."
+                    "and emergencies. The closer to zero, the greater the repayment strain."
                 ),
                 "current_value": round(net_disposable),
                 "target_value": 500,
@@ -447,7 +651,7 @@ def build_rejection_analysis(
             })
             needed_income_increase = max(0, 500 - net_disposable)
             steps.append({
-                "icon": "fa-piggy-bank",
+                "icon": "🐷",
                 "priority": "high",
                 "title": "Increase income or reduce total monthly obligations",
                 "detail": (
@@ -463,12 +667,12 @@ def build_rejection_analysis(
             })
         elif num_loans >= 3:
             reasons.append({
-                "icon": "fa-layer-group",
+                "icon": "🏦",
                 "severity": "medium",
                 "title": f"Too Many Active Loans ({num_loans} active)",
                 "detail": (
                     f"You have {num_loans} active loans. Even if EMIs are currently manageable, "
-                    "lenders treat each additional obligation as incremental default risk. "
+                    "lenders treat each additional obligation as incremental repayment burden. "
                     "Most lenders prefer to see ≤ 2 active loan accounts at the time of "
                     "a new application."
                 ),
@@ -477,7 +681,7 @@ def build_rejection_analysis(
                 "unit": "active loans",
             })
             steps.append({
-                "icon": "fa-list-check",
+                "icon": "📋",
                 "priority": "medium",
                 "title": "Close at least one existing loan before reapplying",
                 "detail": (
@@ -494,7 +698,7 @@ def build_rejection_analysis(
     # ── Credit History ──────────────────────────────────────────────────────────
     if credit_hist != 1.0:
         reasons.append({
-            "icon": "fa-credit-card",
+            "icon": "💳",
             "severity": "critical",
             "title": "No Satisfactory Credit History",
             "detail": (
@@ -509,7 +713,7 @@ def build_rejection_analysis(
             "unit": "credit history",
         })
         steps.append({
-            "icon": "fa-credit-card",
+            "icon": "💳",
             "priority": "critical",
             "title": "Build a 12-month positive credit history",
             "detail": (
@@ -535,14 +739,20 @@ def build_rejection_analysis(
 
     # ── Debt-to-Income Ratio (new loan only) ────────────────────────────────────
     if dti_ratio > 40:
-        # What loan amount would bring DTI to exactly 40%?
-        target_emi     = total_income * 0.40
-        target_loan_at_40 = target_emi * loan_term if loan_term > 0 else 0
-        # What term would bring DTI to 40% (keeping loan amount fixed)?
-        target_term    = (loan_amount / target_emi) if target_emi > 0 else 0
+        # What loan amount would bring DTI to exactly 40% (accounting for interest)?
+        target_emi = total_income * 0.40
+        target_loan_at_40 = principal_for_emi(target_emi, assumed_rate, loan_term) if loan_term > 0 else 0.0
+        # What term would bring DTI to 40% at the assumed interest rate?
+        r_m = assumed_rate / 12.0 / 100.0
+        if target_emi > 0 and r_m > 0 and target_emi > loan_amount * r_m:
+            target_term = -math.log(1.0 - (loan_amount * r_m / target_emi)) / math.log(1.0 + r_m)
+        elif target_emi > 0 and r_m == 0:
+            target_term = loan_amount / target_emi
+        else:
+            target_term = 360.0
 
         reasons.append({
-            "icon": "fa-scale-unbalanced-flip",
+            "icon": "⚖️",
             "severity": "high",
             "title": "New Loan EMI is Too Large Relative to Income",
             "detail": (
@@ -558,7 +768,7 @@ def build_rejection_analysis(
             "unit": "% DTI",
         })
         steps.append({
-            "icon": "fa-chart-line",
+            "icon": "📈",
             "priority": "high",
             "title": "Reduce the monthly EMI to below 40% of income",
             "detail": (
@@ -588,7 +798,7 @@ def build_rejection_analysis(
     if lti_ratio > 5.0 and loan_amount > 0 and annual_income > 0:
         max_loan_lti5 = annual_income * 5
         reasons.append({
-            "icon": "fa-arrow-up-right-dots",
+            "icon": "📈",
             "severity": "high",
             "title": "Loan Amount is Very High Relative to Annual Income",
             "detail": (
@@ -603,7 +813,7 @@ def build_rejection_analysis(
             "unit": "× annual income",
         })
         steps.append({
-            "icon": "fa-compress",
+            "icon": "📉",
             "priority": "high",
             "title": "Borrow within 5× your annual income",
             "detail": (
@@ -621,11 +831,18 @@ def build_rejection_analysis(
 
     # ── Short Loan Term Driving Up EMI ─────────────────────────────────────────
     if loan_term > 0 and loan_term <= 60 and new_loan_emi > total_income * 0.35:
-        recommended_term = (loan_amount / (total_income * 0.35)) if total_income > 0 else 360
-        recommended_term = min(360, max(recommended_term, loan_term + 60))
-        lower_emi = loan_amount / recommended_term if recommended_term > 0 else 0
+        target_emi_35 = total_income * 0.35
+        r_m = assumed_rate / 12.0 / 100.0
+        if target_emi_35 > 0 and r_m > 0 and target_emi_35 > loan_amount * r_m:
+            recommended_term = -math.log(1.0 - (loan_amount * r_m / target_emi_35)) / math.log(1.0 + r_m)
+        elif target_emi_35 > 0 and r_m == 0:
+            recommended_term = loan_amount / target_emi_35
+        else:
+            recommended_term = 360.0
+        recommended_term = min(360.0, max(recommended_term, loan_term + 60.0))
+        lower_emi = emi(loan_amount, assumed_rate, recommended_term) if recommended_term > 0 else 0.0
         reasons.append({
-            "icon": "fa-calendar-xmark",
+            "icon": "📅",
             "severity": "medium",
             "title": f"Short Loan Term ({loan_term:.0f} months) Inflates Monthly EMI",
             "detail": (
@@ -640,7 +857,7 @@ def build_rejection_analysis(
             "unit": "months",
         })
         steps.append({
-            "icon": "fa-calendar-plus",
+            "icon": "📆",
             "priority": "medium",
             "title": f"Extend loan term to at least {recommended_term:.0f} months",
             "detail": (
@@ -660,7 +877,7 @@ def build_rejection_analysis(
     if income < 2500:
         target_income = 3000
         reasons.append({
-            "icon": "fa-wallet",
+            "icon": "💰",
             "severity": "high",
             "title": "Monthly Income Below Minimum Threshold",
             "detail": (
@@ -674,7 +891,7 @@ def build_rejection_analysis(
             "unit": "₹/month",
         })
         steps.append({
-            "icon": "fa-briefcase",
+            "icon": "💼",
             "priority": "high",
             "title": "Increase declared monthly income to ₹3,000+",
             "detail": (
@@ -695,7 +912,7 @@ def build_rejection_analysis(
     if co_income == 0 and 2500 <= income < 5000 and dti_ratio > 30:
         coapplicant_needed = max(1000, total_income * 0.3)
         reasons.append({
-            "icon": "fa-user-plus",
+            "icon": "👤",
             "severity": "medium",
             "title": "No Co-Applicant — Income is Borderline",
             "detail": (
@@ -710,7 +927,7 @@ def build_rejection_analysis(
             "unit": "₹ co-applicant income",
         })
         steps.append({
-            "icon": "fa-people-arrows",
+            "icon": "🤝",
             "priority": "medium",
             "title": "Add a co-applicant with stable income",
             "detail": (
@@ -735,7 +952,7 @@ def build_rejection_analysis(
     # ── Self-Employed with Low Income ──────────────────────────────────────────
     if self_emp == "Yes" and income < 5000:
         reasons.append({
-            "icon": "fa-store",
+            "icon": "🏪",
             "severity": "medium",
             "title": "Self-Employed with Insufficient Income Documentation",
             "detail": (
@@ -749,7 +966,7 @@ def build_rejection_analysis(
             "unit": "₹/month",
         })
         steps.append({
-            "icon": "fa-file-invoice",
+            "icon": "📄",
             "priority": "medium",
             "title": "Document 2–3 years of business income with ITR",
             "detail": (
@@ -768,7 +985,7 @@ def build_rejection_analysis(
     # ── High Dependents with Low Income ──────────────────────────────────────────
     if dependents in ("2", "3+") and total_income < 4000:
         reasons.append({
-            "icon": "fa-people-group",
+            "icon": "👨‍👩‍👧‍👦",
             "severity": "medium",
             "title": f"High Dependent Count ({dependents}) vs Low Income",
             "detail": (
@@ -782,7 +999,7 @@ def build_rejection_analysis(
             "unit": "₹ combined income",
         })
         steps.append({
-            "icon": "fa-users",
+            "icon": "👥",
             "priority": "medium",
             "title": "Increase household income or reduce loan size",
             "detail": (
@@ -800,7 +1017,7 @@ def build_rejection_analysis(
     # ── Rural Property Area ─────────────────────────────────────────────────────
     if property_area == "Rural":
         reasons.append({
-            "icon": "fa-tree",
+            "icon": "🌳",
             "severity": "low",
             "title": "Rural Property Area — Slightly Lower Approval Rate",
             "detail": (
@@ -814,7 +1031,7 @@ def build_rejection_analysis(
             "unit": "area",
         })
         steps.append({
-            "icon": "fa-house-flag",
+            "icon": "🏡",
             "priority": "low",
             "title": "Compensate with stronger financials",
             "detail": (
@@ -832,7 +1049,7 @@ def build_rejection_analysis(
     # ── Education ───────────────────────────────────────────────────────────────────
     if education != "Graduate":
         reasons.append({
-            "icon": "fa-graduation-cap",
+            "icon": "🎓",
             "severity": "low",
             "title": "Non-Graduate Education Level",
             "detail": (
@@ -846,7 +1063,7 @@ def build_rejection_analysis(
             "unit": "education",
         })
         steps.append({
-            "icon": "fa-lightbulb",
+            "icon": "💡",
             "priority": "low",
             "title": "Compensate with stronger financial factors",
             "detail": (
@@ -866,7 +1083,7 @@ def build_rejection_analysis(
         # DTI is below the hard 40% threshold but elevated enough to contribute
         # to the model's rejection in combination with other factors.
         reasons.append({
-            "icon": "fa-gauge-high",
+            "icon": "🎚️",
             "severity": "medium",
             "title": f"Elevated Loan EMI Ratio ({dti_ratio:.1f}% of Income)",
             "detail": (
@@ -881,9 +1098,9 @@ def build_rejection_analysis(
             "unit": "% DTI",
         })
         target_emi_30 = total_income * 0.30
-        target_loan_30 = target_emi_30 * loan_term if loan_term > 0 else 0
+        target_loan_30 = principal_for_emi(target_emi_30, assumed_rate, loan_term) if loan_term > 0 else 0.0
         steps.append({
-            "icon": "fa-arrow-down-wide-short",
+            "icon": "⬇️",
             "priority": "medium",
             "title": "Bring EMI-to-income ratio below 30%",
             "detail": (
@@ -903,7 +1120,7 @@ def build_rejection_analysis(
     if 3.0 < lti_ratio <= 5.0 and loan_amount > 0 and annual_income > 0:
         max_loan_lti3 = annual_income * 3
         reasons.append({
-            "icon": "fa-scale-balanced",
+            "icon": "⚖️",
             "severity": "medium",
             "title": f"Loan Amount is Moderately High vs Annual Income ({lti_ratio:.1f}×)",
             "detail": (
@@ -919,7 +1136,7 @@ def build_rejection_analysis(
             "unit": "× annual income",
         })
         steps.append({
-            "icon": "fa-compress-arrows-alt",
+            "icon": "📉",
             "priority": "medium",
             "title": "Reduce loan to within 3× annual income",
             "detail": (
@@ -940,14 +1157,14 @@ def build_rejection_analysis(
     if co_income == 0 and total_income < 7000 and lti_ratio > 2.5 and married != "Yes":
         coapplicant_needed = max(2000, total_income * 0.4)
         reasons.append({
-            "icon": "fa-user-slash",
+            "icon": "👤",
             "severity": "medium",
             "title": "Single Applicant with Sizeable Loan — No Income Buffer",
             "detail": (
                 f"This application carries the full repayment risk on one income of "
                 f"₹{income:,.0f}/month with no co-applicant safety net. At a loan-to-income "
                 f"ratio of {lti_ratio:.1f}×, lenders prefer to see a joint application to "
-                "distribute default risk. A co-applicant earning "
+                "share the repayment obligation. A co-applicant earning "
                 f"₹{coapplicant_needed:,.0f}+/month would materially strengthen the profile."
             ),
             "current_value": 0,
@@ -955,7 +1172,7 @@ def build_rejection_analysis(
             "unit": "₹ co-applicant income",
         })
         steps.append({
-            "icon": "fa-user-group",
+            "icon": "👥",
             "priority": "medium",
             "title": "Consider a joint application with a co-applicant",
             "detail": (
@@ -979,7 +1196,7 @@ def build_rejection_analysis(
         gap = threshold - model_probability   # how far below threshold
         if 0 < gap <= 0.20:                   # within 20 pp of approval
             reasons.append({
-                "icon": "fa-circle-half-stroke",
+                "icon": "🌗",
                 "severity": "medium",
                 "title": "Borderline Decision — Very Close to Approval Threshold",
                 "detail": (
@@ -995,7 +1212,7 @@ def build_rejection_analysis(
                 "unit": "% approval probability",
             })
             steps.append({
-                "icon": "fa-flag-checkered",
+                "icon": "🏁",
                 "priority": "medium",
                 "title": "Address any one high-priority item and reapply",
                 "detail": (
@@ -1013,7 +1230,7 @@ def build_rejection_analysis(
     # ── If no specific reason found (edge case — model said no for complex reasons) ──
     if not reasons:
         reasons.append({
-            "icon": "fa-magnifying-glass-chart",
+            "icon": "🔍",
             "severity": "medium",
             "title": "Multiple Marginal Risk Factors Combined",
             "detail": (
@@ -1027,7 +1244,7 @@ def build_rejection_analysis(
             "unit": None,
         })
         steps.append({
-            "icon": "fa-arrow-trend-up",
+            "icon": "📈",
             "priority": "medium",
             "title": "Strengthen all financial indicators holistically",
             "detail": (
@@ -1266,25 +1483,205 @@ DEMO_SCENARIOS = {
 }
 
 
-def warmup() -> None:
-    """
-    Eagerly load and cache the model pipeline and metadata at process start.
+_PRETTY_FEATURE_NAMES: Dict[str, str] = {
+    "ApplicantIncome": "Applicant Monthly Income",
+    "CoapplicantIncome": "Co-Applicant Monthly Income",
+    "LoanAmount": "Loan Amount (₹K)",
+    "Loan_Amount_Term": "Loan Term (Months)",
+    "Credit_History": "Credit History (Meets Guidelines)",
+    "TotalIncome": "Total Household Income",
+    "EMI_to_Income": "New EMI / Income Ratio",
+    "LoanToIncome": "Loan-to-Annual-Income Ratio",
+    "Log_ApplicantIncome": "Log(Applicant Income)",
+    "Log_CoapplicantIncome": "Log(Co-Applicant Income)",
+    "Log_LoanAmount": "Log(Loan Amount)",
+    "IncomeByLoan": "Income-to-Loan Ratio",
+    "Credit_History_Missing": "Credit History Missing Flag",
+    "Income_Per_Dependent": "Income per Dependent",
+    "Credit_x_TotalIncome": "Credit History × Total Income",
+    "Credit_x_Semiurban": "Credit History × Semiurban",
+    "Credit_x_DTI": "Credit History / DTI Interaction",
+    "High_DTI": "High DTI (>40%) Flag",
+    "Has_Coapplicant": "Has Co-Applicant Income",
+    "Semiurban": "Semiurban Area Indicator",
+    "Rural": "Rural Area Indicator",
+    "Married_and_Coapplicant": "Married + Co-Applicant",
+}
 
-    Call this once at app startup (from app.py module scope) so that the
-    first HTTP prediction request is as fast as all subsequent ones.
-    The @lru_cache decorators on _load_pipeline() and _load_metadata() ensure
-    the objects are loaded only once, no matter how many times warmup() is
-    called.
+
+def _prettify_feature_name(raw_name: str) -> str:
+    if raw_name in _PRETTY_FEATURE_NAMES:
+        return _PRETTY_FEATURE_NAMES[raw_name]
+    if "_" in raw_name:
+        for cat in config.CATEGORICAL_FEATURES:
+            prefix = f"{cat}_"
+            if raw_name.startswith(prefix):
+                val = raw_name[len(prefix):]
+                return f"{config.FIELD_LABELS.get(cat, cat)}: {val}"
+    return raw_name.replace("_", " ")
+
+
+@lru_cache(maxsize=1)
+def _load_shap_bundle() -> Optional[Dict[str, Any]]:
+    if not config.SHAP_ARTIFACTS_PATH.exists():
+        return None
+    bundle = joblib.load(config.SHAP_ARTIFACTS_PATH)
+    logger.info("Loaded SHAP artifacts from %s", config.SHAP_ARTIFACTS_PATH)
+    return bundle
+
+
+@lru_cache(maxsize=1)
+def _get_shap_explainer():
+    import shap
+
+    bundle = _load_shap_bundle()
+    if not bundle:
+        return None, None
+
+    base_pipeline = bundle["base_pipeline"]
+    estimator = base_pipeline.named_steps["model"]
+    bg_X = bundle["background_X"]
+    cls_name = type(estimator).__name__
+
+    if cls_name in {
+        "LGBMClassifier",
+        "HistGradientBoostingClassifier",
+        "GradientBoostingClassifier",
+        "RandomForestClassifier",
+        "DecisionTreeClassifier",
+    }:
+        explainer = shap.TreeExplainer(estimator)
+        method = "TreeExplainer"
+    elif cls_name == "LogisticRegression":
+        explainer = shap.LinearExplainer(estimator, bg_X)
+        method = "LinearExplainer"
+    else:
+        explainer = shap.KernelExplainer(estimator.predict_proba, bg_X[:30])
+        method = "KernelExplainer"
+
+    return explainer, method
+
+
+def compute_shap_explanation(
+    applicant: Dict[str, Any],
+    top_k: int = config.SHAP_TOP_K,
+) -> Optional[Dict[str, Any]]:
+    """
+    Compute per-applicant SHAP feature attributions for the winning model
+    to display on the Flask result page.
+    """
+    bundle = _load_shap_bundle()
+    if not bundle:
+        return None
+
+    explainer, method = _get_shap_explainer()
+    if explainer is None:
+        return None
+
+    base_pipeline = bundle["base_pipeline"]
+    feature_names = bundle["feature_names"]
+    model_name = bundle.get("model_name", get_model_name())
+
+    row = {col: applicant.get(col) for col in config.FEATURE_COLUMNS}
+    for col in config.NUMERIC_FEATURES:
+        if row.get(col) is not None:
+            row[col] = float(row[col])
+    if row.get("LoanAmount") is not None:
+        row["LoanAmount"] = float(row["LoanAmount"]) / 1000.0
+    X_df = pd.DataFrame([row])[config.FEATURE_COLUMNS]  # type: ignore[index]
+
+    X_trans = np.asarray(base_pipeline.named_steps["preprocessor"].transform(X_df), dtype=float)
+
+    if method == "KernelExplainer":
+        raw_vals = explainer.shap_values(X_trans, nsamples=60, silent=True)
+    else:
+        raw_vals = explainer.shap_values(X_trans)
+
+    # Normalize SHAP values across binary output shapes to 1D array for class 1 (Eligible)
+    if isinstance(raw_vals, list):
+        class_arr = np.asarray(raw_vals[1] if len(raw_vals) > 1 else raw_vals[0], dtype=float)
+        shap_1d = class_arr[0] if class_arr.ndim > 1 else class_arr
+    else:
+        arr = np.asarray(raw_vals, dtype=float)
+        if arr.ndim == 3:
+            shap_1d = arr[0, :, 1] if arr.shape[2] > 1 else arr[0, :, 0]
+        elif arr.ndim == 2:
+            shap_1d = arr[0, :]
+        else:
+            shap_1d = arr
+
+    exp_val = explainer.expected_value
+    if isinstance(exp_val, (list, tuple, np.ndarray)):
+        ev_arr = np.asarray(exp_val, dtype=float).ravel()
+        base_value = float(ev_arr[1] if len(ev_arr) > 1 else ev_arr[0])
+    else:
+        base_value = float(exp_val)
+
+    items = []
+    for idx, fname in enumerate(feature_names):
+        if idx >= len(shap_1d):
+            break
+        val = float(shap_1d[idx])
+        items.append({
+            "raw_name": fname,
+            "feature": _prettify_feature_name(fname),
+            "shap_value": round(val, 4),
+            "shap_value_raw": val,
+            "abs_value": abs(val),
+            "direction": "positive" if val >= 0 else "negative",
+            "scaled_value": round(float(X_trans[0, idx]), 3),
+        })
+
+    items.sort(key=lambda d: d["abs_value"], reverse=True)
+    top_items = items[:max(1, top_k)]
+    max_abs = max((it["abs_value"] for it in top_items), default=1.0) or 1.0
+    for it in top_items:
+        it["pct_width"] = round(min(100.0, (it["abs_value"] / max_abs) * 100.0), 1)
+
+    # Consistent Key Decision Factors derived directly from the SAME SHAP values
+    pos_factors = sorted((it for it in items if it["shap_value_raw"] > 0), key=lambda d: d["shap_value_raw"], reverse=True)[:2]
+    neg_factors = sorted((it for it in items if it["shap_value_raw"] < 0), key=lambda d: abs(d["shap_value_raw"]), reverse=True)[:2]
+    ordered_factors = sorted(pos_factors + neg_factors, key=lambda d: d["abs_value"], reverse=True)
+
+    p_base = float(base_pipeline.predict_proba(X_df)[0, 1]) if hasattr(base_pipeline, "predict_proba") else None
+    predicted_log_odds = (
+        math.log(p_base / (1.0 - p_base))
+        if p_base is not None and 0.0 < p_base < 1.0 else None
+    )
+
+    return {
+        "model_name": model_name,
+        "method": method,
+        "base_value": round(base_value, 4),
+        "base_value_raw": base_value,
+        "shap_sum_raw": float(np.sum(shap_1d)),
+        "predicted_log_odds": predicted_log_odds,
+        "features": top_items,
+        "key_factors": ordered_factors,
+    }
+
+
+def warmup(strict: bool = True) -> None:
+    """
+    Eagerly verify SHA-256 integrity and load/cache the model pipeline, metadata,
+    and SHAP explainer at process start. Refuses startup on ModelIntegrityError.
     """
     import time
     t0 = time.perf_counter()
     try:
         _load_pipeline()
         _load_metadata()
+        if config.SHAP_ARTIFACTS_PATH.exists():
+            _load_shap_bundle()
+            _get_shap_explainer()
         elapsed = time.perf_counter() - t0
         logger.info(
-            "Model warmup complete — pipeline loaded and cached in %.3f s", elapsed
+            "Model warmup complete — pipeline verified and cached in %.3f s", elapsed
         )
+    except ModelIntegrityError:
+        logger.critical("Refusing startup: model pipeline SHA-256 verification failed.")
+        if strict:
+            raise
     except ModelNotFoundError:
         logger.warning(
             "Model warmup skipped — no trained model found at %s. "
